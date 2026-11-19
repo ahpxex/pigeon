@@ -116,10 +116,22 @@ struct WindowBridge: NSViewRepresentable {
         }
 
         /// Track the active tab's surface for cell size changes (font or
-        /// scale factor changes retrigger the CELL_SIZE action).
+        /// scale factor changes retrigger the CELL_SIZE action) and for
+        /// its title, which is the window's title.
         private func observeSelectedSurface() {
             surfaceCancellables.removeAll()
             guard let tab = tabManager.selectedTab else { return }
+
+            // Only the selected tab names the window. Background tabs
+            // (agents animating their titles) must not touch it: each
+            // NSWindow title change is also indexed by AppKit for
+            // Spotlight, so stray writes cost a system-wide round trip.
+            tab.surfaceView.$title
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] title in self?.applyTitle(title) }
+                .store(in: &surfaceCancellables)
+
             tab.surfaceView.$cellSize
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] size in self?.applyResizeIncrements(size) }
@@ -137,6 +149,11 @@ struct WindowBridge: NSViewRepresentable {
                     .sink { [weak self] _ in self?.applyInitialSizeIfReady() }
                     .store(in: &surfaceCancellables)
             }
+        }
+
+        private func applyTitle(_ title: String) {
+            guard let window, window.title != title else { return }
+            window.title = title
         }
 
         private func applyResizeIncrements(_ cellSize: NSSize) {

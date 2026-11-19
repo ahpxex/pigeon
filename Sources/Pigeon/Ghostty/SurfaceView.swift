@@ -9,9 +9,10 @@ extension Ghostty {
     /// our job is geometry, focus, and input.
     final class SurfaceView: NSView, ObservableObject {
         /// Window title requested by the running program (OSC 0/2).
-        @Published var title: String = "Pigeon" {
-            didSet { window?.title = title }
-        }
+        /// Every tab's surface lives in the same window, so the surface
+        /// never writes `window.title` itself: WindowBridge mirrors only
+        /// the selected tab's title onto the window.
+        @Published var title: String = "Pigeon"
 
         /// Working directory reported by shell integration (OSC 7).
         @Published var pwd: String?
@@ -270,7 +271,6 @@ extension Ghostty {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            window.title = title
 
             // The surface should immediately own keyboard focus.
             window.makeFirstResponder(self)

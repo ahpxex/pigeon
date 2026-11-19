@@ -254,6 +254,7 @@ final class DriverServer {
             let windowsJSON: [[String: Any]] = managers.map { m in
                 [
                     "windowNumber": m.window?.windowNumber ?? -1,
+                    "title": m.window?.title ?? NSNull(),
                     "tabs": m.tabs.count,
                     "key": m === manager,
                 ]
