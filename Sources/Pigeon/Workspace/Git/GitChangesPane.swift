@@ -148,14 +148,14 @@ struct GitChangesPane: View {
             }
             if !model.staged.isEmpty {
                 subHeader("Staged")
-                ForEach(model.staged, id: \.self) { entry in
-                    statusRow(entry, staged: true)
+                ForEach(model.staged, id: \.self) { change in
+                    statusRow(change)
                 }
             }
             if !model.unstaged.isEmpty {
                 subHeader("Working Tree")
-                ForEach(model.unstaged, id: \.self) { entry in
-                    statusRow(entry, staged: false)
+                ForEach(model.unstaged, id: \.self) { change in
+                    statusRow(change)
                 }
             }
         }
@@ -198,16 +198,18 @@ struct GitChangesPane: View {
 
     // MARK: Rows
 
-    private func statusRow(_ entry: StatusEntry, staged: Bool) -> some View {
-        let delta = (staged ? entry.index : entry.workingTree) ?? entry.index ?? entry.workingTree
+    private func statusRow(_ change: GitRepoModel.Change) -> some View {
+        let entry = change.entry
+        let delta = change.delta
         let path = delta?.newFile.path ?? delta?.oldFile.path ?? "?"
-        let stats = model.lineStats[entry] ?? (additions: 0, deletions: 0)
-        let selected = model.selectedEntry == entry
+        let stats = model.lineStats[change] ?? (additions: 0, deletions: 0)
+        let selected = model.selectedChange == change
+        let marker = Self.marker(change)
 
         return HStack(spacing: 6) {
-            Text(Self.statusSymbol(entry))
+            Text(marker.symbol)
                 .font(.system(size: 10, weight: .bold).monospaced())
-                .foregroundStyle(Self.statusColor(entry))
+                .foregroundStyle(marker.color)
                 .frame(width: 12)
             VStack(alignment: .leading, spacing: 1) {
                 Text((path as NSString).lastPathComponent)
@@ -232,9 +234,9 @@ struct GitChangesPane: View {
             RoundedRectangle(cornerRadius: 5)
                 .fill(selected ? Color.accentColor.opacity(0.15) : Color.clear))
         .contentShape(Rectangle())
-        .onTapGesture { model.select(entry) }
+        .onTapGesture { model.select(change) }
         .contextMenu {
-            if staged {
+            if change.side == .staged {
                 Button("Unstage") { model.unstage(entry) }
             } else {
                 Button("Stage") { model.stage(entry) }
@@ -329,26 +331,27 @@ struct GitChangesPane: View {
         .padding(10)
     }
 
-    private static func statusSymbol(_ entry: StatusEntry) -> String {
-        if entry.status.contains(.indexNew) { return "A" }
-        if entry.status.contains(.indexModified) { return "M" }
-        if entry.status.contains(.indexDeleted) { return "D" }
-        if entry.status.contains(.indexRenamed) { return "R" }
-        if entry.status.contains(.workingTreeNew) { return "U" }
-        if entry.status.contains(.workingTreeModified) { return "M" }
-        if entry.status.contains(.workingTreeDeleted) { return "D" }
-        if entry.status.contains(.conflicted) { return "!" }
-        return "?"
-    }
-
-    private static func statusColor(_ entry: StatusEntry) -> Color {
-        if entry.status.contains(.indexNew) { return .green }
-        if entry.status.contains(.indexModified) { return .orange }
-        if entry.status.contains(.indexDeleted) { return .red }
-        if entry.status.contains(.indexRenamed) { return .blue }
-        if entry.status.contains(.workingTreeModified) { return .orange }
-        if entry.status.contains(.workingTreeDeleted) { return .red }
-        return .secondary
+    /// The row's status letter, from its own side only: a file added to
+    /// the index and then edited is "A" under Staged and "M" under
+    /// Working Tree.
+    private static func marker(_ change: GitRepoModel.Change) -> (symbol: String, color: Color) {
+        let status = change.entry.status
+        if status.contains(.conflicted) { return ("!", .red) }
+        switch change.side {
+        case .staged:
+            if status.contains(.indexNew) { return ("A", .green) }
+            if status.contains(.indexModified) { return ("M", .orange) }
+            if status.contains(.indexDeleted) { return ("D", .red) }
+            if status.contains(.indexRenamed) { return ("R", .blue) }
+            if status.contains(.indexTypeChange) { return ("T", .orange) }
+        case .workingTree:
+            if status.contains(.workingTreeNew) { return ("U", .secondary) }
+            if status.contains(.workingTreeModified) { return ("M", .orange) }
+            if status.contains(.workingTreeDeleted) { return ("D", .red) }
+            if status.contains(.workingTreeRenamed) { return ("R", .blue) }
+            if status.contains(.workingTreeTypeChange) { return ("T", .orange) }
+        }
+        return ("?", .secondary)
     }
 }
 
@@ -361,23 +364,38 @@ struct GitDiffView: View {
     /// File extension of the diffed file, for syntax highlighting.
     var fileExtension: String?
 
-    @State private var highlightedLines: [Int: AttributedString] = [:]
-    @State private var highlightKey: String = ""
+    /// Syntax-highlighted lines (by flat line index across hunks), tagged
+    /// with the content they were computed for. Results for any other
+    /// content are ignored, so a diff never shows another diff's text.
+    @State private var highlight: (signature: Int, lines: [Int: AttributedString])?
+
+    /// Identity of what is on screen: the diff's actual lines, not its
+    /// path (patches built from blobs carry no path, and the same path
+    /// changes content when staged, unstaged or viewed in a commit).
+    private var signature: Int {
+        var hasher = Hasher()
+        hasher.combine(title)
+        hasher.combine(fileExtension)
+        for hunk in patch?.hunks ?? [] {
+            hasher.combine(hunk.header)
+            for line in hunk.lines {
+                hasher.combine(line.content)
+                hasher.combine(Self.isDeletion(line))
+            }
+        }
+        return hasher.finalize()
+    }
 
     var body: some View {
         Group {
             if let patch {
-                diffBody(patch)
-                    .onAppear {
-                        let newKey = patch.delta.newFile.path
-                        if newKey != highlightKey {
-                            highlightKey = newKey
-                            highlightedLines = [:]
-                        }
-                    }
-                    .onChange(of: patch.delta.newFile.path) { newPath in
-                        highlightKey = newPath
-                        highlightedLines = [:]
+                let signature = signature
+                diffBody(
+                    patch,
+                    highlighted: highlight?.signature == signature ? highlight?.lines ?? [:] : [:])
+                    .task(id: signature) {
+                        let lines = await Self.highlightedLines(patch, fileExtension: fileExtension)
+                        if !Task.isCancelled { highlight = (signature, lines) }
                     }
             } else {
                 VStack(spacing: 8) {
@@ -394,8 +412,10 @@ struct GitDiffView: View {
     }
 
     @ViewBuilder
-    private func diffBody(_ patch: Patch) -> some View {
+    private func diffBody(_ patch: Patch, highlighted: [Int: AttributedString]) -> some View {
         let font = PreviewFont.terminal
+        // Flat index of each hunk's first line, matching highlightedLines.
+        let starts = patch.hunks.reduce(into: [0]) { $0.append($0.last! + $1.lines.count) }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let title {
@@ -411,12 +431,15 @@ struct GitDiffView: View {
                     hunkHeader(hunk)
                     ForEach(Array(hunk.lines.enumerated()), id: \.offset) { lineIndex, line in
                         lineRow(line, font: font,
-                                key: "\(hunkIndex)-\(lineIndex)")
+                                highlighted: highlighted[starts[hunkIndex] + lineIndex])
                     }
                 }
             }
         }
-        .task(id: highlightKey) { await highlight(patch) }
+    }
+
+    private static func isDeletion(_ line: Patch.Hunk.Line) -> Bool {
+        line.type == .deletion || line.type == .deletionEOF
     }
 
     /// Per-line syntax highlighting: each line highlighted on its own
@@ -425,32 +448,30 @@ struct GitDiffView: View {
     /// Two passes: additions+context as one document in hunk order,
     /// deletions as one document — then both maps merge keyed by the
     /// line's flat index across hunks.
-    private func highlight(_ patch: Patch) async {
+    private static func highlightedLines(
+        _ patch: Patch, fileExtension: String?
+    ) async -> [Int: AttributedString] {
         guard let fileExtension,
               let language = SyntaxHighlighter.language(forExtension: fileExtension)
-        else { return }
+        else { return [:] }
 
         func body(_ line: Patch.Hunk.Line) -> String {
             line.content.hasSuffix("\n")
                 ? String(line.content.dropLast()) : line.content
         }
-        func isDeletion(_ line: Patch.Hunk.Line) -> Bool {
-            line.type == .deletion || line.type == .deletionEOF
-        }
 
         // Collect flat indices for both sides.
-        var newIndex = 0, oldIndex = 0
+        var index = 0
         var newEntries: [(Int, String)] = []
         var oldEntries: [(Int, String)] = []
         for hunk in patch.hunks {
             for line in hunk.lines {
                 if isDeletion(line) {
-                    oldEntries.append((oldIndex, body(line)))
+                    oldEntries.append((index, body(line)))
                 } else {
-                    newEntries.append((newIndex, body(line)))
+                    newEntries.append((index, body(line)))
                 }
-                newIndex += 1
-                oldIndex += 1
+                index += 1
             }
         }
 
@@ -473,7 +494,7 @@ struct GitDiffView: View {
                 indexed[index] = AttributedString(lines[position])
             }
         }
-        highlightedLines = indexed
+        return indexed
     }
 
     private func hunkHeader(_ hunk: Patch.Hunk) -> some View {
@@ -486,7 +507,9 @@ struct GitDiffView: View {
             .background(Color.primary.opacity(0.04))
     }
 
-    private func lineRow(_ line: Patch.Hunk.Line, font: NSFont, key: String) -> some View {
+    private func lineRow(
+        _ line: Patch.Hunk.Line, font: NSFont, highlighted: AttributedString?
+    ) -> some View {
         let marker: String
         let tint: Color
         switch line.type {
@@ -496,20 +519,6 @@ struct GitDiffView: View {
         }
         let content = line.content
         let body = content.hasSuffix("\n") ? String(content.dropLast()) : content
-        let hunkLineIndex = Int(key.split(separator: "-").last ?? "0") ?? 0
-        let hunkIndex = Int(key.split(separator: "-").first ?? "0") ?? 0
-        // Flat index across hunks, matching highlight()'s walk.
-        var flatIndex = 0
-        if let patch {
-            for (i, hunk) in patch.hunks.enumerated() {
-                if i < hunkIndex { flatIndex += hunk.lines.count }
-                else {
-                    flatIndex += hunkLineIndex
-                    break
-                }
-            }
-        }
-        let highlighted = highlightedLines[flatIndex]
         return HStack(alignment: .top, spacing: 0) {
             Text(marker)
                 .foregroundStyle(marker == "+" ? .green : marker == "-" ? .red : .secondary)

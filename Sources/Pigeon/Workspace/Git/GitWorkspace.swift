@@ -65,7 +65,7 @@ final class GitRepoModel: ObservableObject {
     @Published var currentBranch: String?
     @Published var aheadBehind: (Int, Int)?
     @Published var commits: [GitGraphCommit] = []
-    @Published var selectedEntry: StatusEntry?
+    @Published var selectedChange: Change?
     @Published var selectedCommitID: OID?
     @Published var patch: Patch?
     @Published var selectedPath: String?
@@ -74,7 +74,19 @@ final class GitRepoModel: ObservableObject {
     /// +/- line counts per status entry, loaded lazily per selection
     /// batch (diffing every file on refresh would be slow on big
     /// changesets).
-    @Published var lineStats: [StatusEntry: (additions: Int, deletions: Int)] = [:]
+    @Published var lineStats: [Change: (additions: Int, deletions: Int)] = [:]
+
+    /// One row of the changes list. A file with both staged and unstaged
+    /// edits appears twice, once per side, like `git status`.
+    struct Change: Hashable {
+        enum Side: Hashable { case staged, workingTree }
+        let entry: StatusEntry
+        let side: Side
+
+        var delta: Diff.Delta? {
+            side == .staged ? entry.index : entry.workingTree
+        }
+    }
 
     private(set) var repository: Repository?
     private(set) var repoURL: URL?
@@ -108,15 +120,12 @@ final class GitRepoModel: ObservableObject {
         await loadLineStats()
     }
 
-    /// +/− counts for each status entry (from each file's patch hunks).
+    /// +/− counts for each row (from that side's patch hunks).
     private func loadLineStats() async {
         guard let repo = repository else { return }
-        var result: [StatusEntry: (additions: Int, deletions: Int)] = [:]
-        for entry in status {
-            let delta = entry.index ?? entry.workingTree
-            guard let delta,
-                  let patch = try? repo.patch(from: delta)
-            else { continue }
+        var result: [Change: (additions: Int, deletions: Int)] = [:]
+        for change in staged + unstaged {
+            guard let patch = try? Self.patch(for: change, in: repo) else { continue }
             var additions = 0, deletions = 0
             for hunk in patch.hunks {
                 for line in hunk.lines {
@@ -127,7 +136,7 @@ final class GitRepoModel: ObservableObject {
                     }
                 }
             }
-            result[entry] = (additions, deletions)
+            result[change] = (additions, deletions)
         }
         lineStats = result
     }
@@ -137,14 +146,25 @@ final class GitRepoModel: ObservableObject {
         do {
             status = try repo.status()
         } catch {
-            errorMessage = "status failed: \(error)"
+            errorMessage = "status failed: \(Self.describe(error))"
         }
     }
 
     private func loadBranch() {
         guard let repo = repository else { return }
-        if let head = try? repo.HEAD as? Branch {
+        if repo.isHEADDetached {
+            // SwiftGitX reports a detached HEAD as a branch named "HEAD".
+            currentBranch = "detached HEAD"
+        } else if let head = try? repo.HEAD as? Branch {
             currentBranch = head.name
+        } else if repo.isHEADUnborn, let url = repoURL {
+            // No commit yet, so no branch object; HEAD still names the
+            // branch the first commit will create.
+            let name = GitCLI.run(["symbolic-ref", "--short", "-q", "HEAD"], cwd: url)
+            currentBranch = name.succeeded
+                ? name.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        } else {
+            currentBranch = nil
         }
     }
 
@@ -171,6 +191,11 @@ final class GitRepoModel: ObservableObject {
 
     private func loadLog() async {
         guard let repo = repository else { return }
+        // An unborn branch has no history; that isn't an error.
+        if repo.isHEADUnborn {
+            commits = []
+            return
+        }
         // Parents come with the commit objects; the graph layout is
         // computed from them in GitGraphCommit.make.
         var result: [GitGraphCommit] = []
@@ -178,7 +203,7 @@ final class GitRepoModel: ObservableObject {
         do {
             sequence = try repo.log(sorting: .topological)
         } catch {
-            errorMessage = "log failed: \(error)"
+            errorMessage = "log failed: \(Self.describe(error))"
             return
         }
         for commit in sequence.prefix(300) {
@@ -189,30 +214,26 @@ final class GitRepoModel: ObservableObject {
 
     // MARK: Selection / diff
 
-    /// Entries staged in the index (index delta present, no working-tree
-    /// changes of their own).
-    var staged: [StatusEntry] {
-        status.filter { $0.index != nil && $0.workingTree == nil }
+    /// Rows with staged changes (HEAD → index).
+    var staged: [Change] {
+        status.filter { $0.index != nil }.map { Change(entry: $0, side: .staged) }
     }
 
-    /// Entries with working-tree changes (staged-and-modified included;
-    /// the row is listed once under Changes).
-    var unstaged: [StatusEntry] {
-        status.filter { $0.workingTree != nil }
+    /// Rows with working-tree changes (index → working tree).
+    var unstaged: [Change] {
+        status.filter { $0.workingTree != nil }.map { Change(entry: $0, side: .workingTree) }
     }
 
-    func select(_ entry: StatusEntry?) {
-        selectedEntry = entry
+    func select(_ change: Change?) {
+        selectedChange = change
         selectedCommitID = nil
         patch = nil
-        guard let entry, let repo = repository else { return }
-        let delta = entry.workingTree ?? entry.index
-        guard let delta else { return }
-        selectedPath = delta.newFile.path
+        guard let change, let repo = repository, let delta = change.delta else { return }
+        selectedPath = delta.newFile.path.isEmpty ? delta.oldFile.path : delta.newFile.path
         do {
-            patch = try repo.patch(from: delta) ?? patch
+            patch = try Self.patch(for: change, in: repo)
         } catch {
-            errorMessage = "diff failed: \(error)"
+            errorMessage = "diff failed: \(Self.describe(error))"
         }
     }
 
@@ -220,7 +241,7 @@ final class GitRepoModel: ObservableObject {
     /// first parent) — first file's patch for now; the graph pane grows
     /// a file list next.
     func selectCommit(_ commit: GitGraphCommit) {
-        selectedEntry = nil
+        selectedChange = nil
         selectedCommitID = commit.id
         patch = nil
         selectedPath = nil
@@ -232,7 +253,36 @@ final class GitRepoModel: ObservableObject {
                 patch = treeDiff.patches.first
             }
         } catch {
-            errorMessage = "commit diff failed: \(error)"
+            errorMessage = "commit diff failed: \(Self.describe(error))"
+        }
+    }
+
+    /// The patch for one side of a status entry, built from the right
+    /// pair of contents. (SwiftGitX's `patch(from: delta)` diffs a staged
+    /// modification against the working-tree file, so staged rows showed
+    /// unstaged edits too; it also fails on added files and returns
+    /// nothing for deletions.)
+    ///
+    /// - staged: HEAD blob → index blob (either side absent for an
+    ///   addition or deletion);
+    /// - working tree: index blob → the file on disk (absent when it was
+    ///   deleted; no old side when untracked).
+    static func patch(for change: Change, in repo: Repository) throws -> Patch? {
+        guard let delta = change.delta else { return nil }
+        func blob(_ file: Diff.File) throws -> Blob? {
+            file.id == .zero ? nil : try repo.show(id: file.id) as Blob
+        }
+        let old = delta.type == .added || delta.type == .untracked ? nil : try blob(delta.oldFile)
+        switch change.side {
+        case .staged:
+            let new = delta.type == .deleted ? nil : try blob(delta.newFile)
+            return try repo.patch(from: old, to: new)
+        case .workingTree:
+            if delta.type == .deleted {
+                return try repo.patch(from: old, to: Blob?.none)
+            }
+            let file = try repo.workingDirectory.appendingPathComponent(delta.newFile.path)
+            return try repo.patch(from: old, to: file)
         }
     }
 
@@ -272,7 +322,7 @@ final class GitRepoModel: ObservableObject {
 
     /// One index write and one refresh for the whole working tree.
     func stageAll() {
-        let paths = unstaged.compactMap(\.workingTree).flatMap(Self.paths(of:))
+        let paths = unstaged.compactMap(\.delta).flatMap(Self.paths(of:))
         guard !paths.isEmpty else { return }
         perform("stage all") { try $0.add(paths: Array(Set(paths)).sorted()) }
     }
@@ -284,8 +334,10 @@ final class GitRepoModel: ObservableObject {
             // Unstage = reset the index entries to HEAD. On an unborn
             // branch there is no HEAD commit: unstaging means dropping
             // the entries from the index (the files stay on disk).
-            if let head = try? repo.HEAD as? Branch,
-               let headCommit = head.target as? Commit {
+            if !repo.isHEADUnborn {
+                guard let headCommit = try repo.HEAD.target as? Commit else {
+                    throw GitCLI.Result.Failure(errorDescription: "HEAD isn't a commit")
+                }
                 try repo.reset(from: headCommit, paths: paths)
             } else {
                 try GitCLI.run(
@@ -335,7 +387,7 @@ final class GitRepoModel: ObservableObject {
             commitMessage = ""
             await refresh()
         } catch {
-            errorMessage = "commit failed: \(error)"
+            errorMessage = "commit failed: \(Self.describe(error))"
         }
     }
 
