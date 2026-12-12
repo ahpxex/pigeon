@@ -125,7 +125,7 @@ open build/Build/Products/Debug/Pigeon.app   # 或从 Xcode 跑
 
 ⚠️ 命令行构建必须带 `-derivedDataPath build`：pigeonctl launch、eval、e2e 都只认 `build/Build/Products/Debug/` 下的 dev 实例，不带它产物进 `~/Library/Developer/Xcode/DerivedData`，测试会对着旧二进制跑、结果看起来像修复没生效（已踩过）。
 
-只改 Swift 代码时不需要重跑 zig；改了 vendor/ghostty 或升级 tag 才需要 `scripts/build-ghostty.sh`（native）/ `scripts/build-ghostty.sh universal`（发布用双架构）。
+只改 Swift 代码时不需要重跑 zig；改了 vendor/ghostty 或升级 tag 才需要 `scripts/build-ghostty.sh`。**只支持 Apple Silicon（arm64）**：project.yml 钉了 `ARCHS: arm64`（不钉的话 Release 默认是 arm64 + x86_64），GhosttyKit 只编 arm64，build-ghostty.sh 在非 arm64 机器上直接拒绝；不再有 universal 构建。
 
 **版本钉死在 `scripts/toolchain.env`**（唯一出处）：`GHOSTTY_TAG`、`ZIG_VERSION`、zig 发布包的 SHA-256，以及 `metal_toolchain_ok`。setup.sh、build-ghostty.sh 和 CI 都 source 它：setup.sh 校验本机 zig 的 0.17 系列，`vendor/ghostty` 停在别的 tag 时拒绝继续（否则会拿 Pigeon 不认的头文件构建错误的 Ghostty）；CI 从 ziglang.org 下载恰好 `ZIG_VERSION`、校验 SHA，然后直接跑 `scripts/setup.sh`（不再有自己那份 clone/patch/fetch/build 步骤）。
 
@@ -144,7 +144,7 @@ Release 构建用 **Developer ID Application**（团队 `L7GVXT64TV`）签名 + 
 
 ```sh
 scripts/notary-setup.sh --key AuthKey_XXX.p8 --key-id XXX --issuer <uuid>   # 每台机器一次，存 notarytool 钥匙串 profile "pigeon-notary"
-scripts/release.sh [--version X.Y.Z --build N] [--universal]   # 构建→签名→公证(等结果)→staple→dist/Pigeon-<ver>.zip
+scripts/release.sh [--version X.Y.Z --build N]   # 构建→签名→公证(等结果)→staple→dist/Pigeon-<ver>.zip
 scripts/release.sh --no-notarize                                # 只签名，本地冒烟（Gatekeeper 会报 Unnotarized，属预期）
 ```
 

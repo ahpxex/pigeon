@@ -7,15 +7,21 @@
 #   - Ghostty source:        scripts/setup.sh (clone + deps)
 #
 # Usage:
-#   scripts/build-ghostty.sh            # native arch (fast, day-to-day dev)
-#   scripts/build-ghostty.sh universal  # arm64 + x86_64 (release)
+#   scripts/build-ghostty.sh            # arm64 (Pigeon is Apple Silicon only)
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/toolchain.env"
 export ZIG_GLOBAL_CACHE_DIR="$ROOT/vendor/zig-cache"
 
-TARGET="${1:-native}"
+if [ $# -gt 0 ]; then
+  echo "usage: scripts/build-ghostty.sh (no arguments; builds arm64)" >&2
+  exit 2
+fi
+if [ "$(uname -m)" != "arm64" ]; then
+  echo "Pigeon builds for Apple Silicon (arm64) only; this machine is $(uname -m)." >&2
+  exit 1
+fi
 
 # Check before zig runs: the xcframework step clears the previous
 # GhosttyKit.xcframework before the shaders compile, so a missing Metal
@@ -30,7 +36,7 @@ cd "$ROOT/vendor/ghostty"
   -Doptimize=ReleaseFast \
   -Demit-themes=false \
   -Demit-macos-app=false \
-  -Dxcframework-target="$TARGET"
+  -Dxcframework-target=native
 
 echo "OK: vendor/ghostty/macos/GhosttyKit.xcframework"
 echo "OK: vendor/ghostty/zig-out/share (bundled resources)"

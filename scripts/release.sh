@@ -8,8 +8,8 @@
 #   scripts/release.sh                       # version from project.yml
 #   scripts/release.sh --version 0.2.0 --build 42
 #   scripts/release.sh --no-notarize         # sign only (local smoke test)
-#   scripts/release.sh --universal           # arm64 + x86_64 (needs
-#                                            # scripts/build-ghostty.sh universal)
+#
+# Apple Silicon only: the app is built for arm64 (project.yml ARCHS).
 #
 # Output: dist/Pigeon-<version>.zip (+ dist/Pigeon.app, stapled).
 #
@@ -29,14 +29,13 @@ PROFILE="${PIGEON_NOTARY_PROFILE:-pigeon-notary}"
 DERIVED="$ROOT/build/release"
 DIST="$ROOT/dist"
 
-VERSION="" BUILD="" NOTARIZE=1 ARCHS=""
+VERSION="" BUILD="" NOTARIZE=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --version)      VERSION="$2"; shift 2 ;;
         --build)        BUILD="$2"; shift 2 ;;
         --no-notarize)  NOTARIZE=0; shift ;;
-        --universal)    ARCHS="arm64 x86_64"; shift ;;
-        -h|--help)      sed -n '2,22p' "$0"; exit 0 ;;
+        -h|--help)      sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -97,7 +96,6 @@ mkdir -p "$(dirname "$DERIVED")"
 # notary service rejects.
 xcodebuild -project Pigeon.xcodeproj -scheme Pigeon \
     -configuration Release -derivedDataPath "$DERIVED" \
-    ${ARCHS:+ARCHS="$ARCHS" ONLY_ACTIVE_ARCH=NO} \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
     MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
     build > "$DERIVED.log" 2>&1 \
