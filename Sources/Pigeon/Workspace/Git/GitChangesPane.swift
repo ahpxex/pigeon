@@ -12,6 +12,8 @@ struct GitChangesPane: View {
     /// Vertical split between the changes panel and the history panel
     /// in the left column.
     @State private var changesHeight: CGFloat?
+    /// The working-tree entry whose discard is awaiting confirmation.
+    @State private var pendingDiscard: StatusEntry?
 
     private var effectiveListWidth: CGFloat {
         listWidth ?? 320
@@ -56,6 +58,36 @@ struct GitChangesPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .coordinateSpace(name: "git-split")
+        .confirmationDialog(
+            discardTitle,
+            isPresented: Binding(
+                get: { pendingDiscard != nil },
+                set: { if !$0 { pendingDiscard = nil } }),
+            presenting: pendingDiscard
+        ) { entry in
+            Button(
+                model.discardKind(entry) == .trashUntracked ? "Move to Trash" : "Discard Changes",
+                role: .destructive
+            ) {
+                model.discard(entry)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            switch model.discardKind(entry) {
+            case .trashUntracked:
+                Text("This file isn't tracked by git. You can get it back from the Trash.")
+            case .revertEdits:
+                Text("Unstaged edits to this file will be lost. Staged changes are kept. This can't be undone.")
+            }
+        }
+    }
+
+    private var discardTitle: String {
+        guard let entry = pendingDiscard else { return "" }
+        let name = ((entry.workingTree?.newFile.path ?? "") as NSString).lastPathComponent
+        return model.discardKind(entry) == .trashUntracked
+            ? "Move \u{201C}\(name)\u{201D} to the Trash?"
+            : "Discard changes to \u{201C}\(name)\u{201D}?"
     }
 
     private var leftColumn: some View {
@@ -206,7 +238,7 @@ struct GitChangesPane: View {
                 Button("Unstage") { model.unstage(entry) }
             } else {
                 Button("Stage") { model.stage(entry) }
-                Button("Discard Changes…") { model.discard(entry) }
+                Button("Discard Changes…") { pendingDiscard = entry }
             }
         }
     }

@@ -152,14 +152,20 @@ final class GitRepoModel: ObservableObject {
         guard let url = repoURL else { return }
         // SwiftGitX doesn't wrap stash enumeration; ask the CLI (it's
         // the same repository and object database).
-        let out = GitCLI.run(["stash", "list", "--format=%gd|%s"], cwd: url)
-        stashes = out.split(separator: "\n").compactMap { line in
+        // %gd is "stash@{N}"; anything else (a failed run, an odd
+        // format) is skipped rather than guessed at.
+        let result = GitCLI.run(["stash", "list", "--format=%gd|%s"], cwd: url)
+        guard result.succeeded else {
+            stashes = []
+            return
+        }
+        stashes = result.output.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "|", maxSplits: 1)
             guard parts.count == 2,
-                  let index = parts[0].split(separator: "{")[1]
-                .split(separator: "}").first
+                  parts[0].hasPrefix("stash@{"), parts[0].hasSuffix("}"),
+                  let index = Int(parts[0].dropFirst(7).dropLast())
             else { return nil }
-            return StashListItem(id: Int(index) ?? 0, message: String(parts[1]))
+            return StashListItem(id: index, message: String(parts[1]))
         }
     }
 
@@ -232,41 +238,92 @@ final class GitRepoModel: ObservableObject {
 
     // MARK: Actions
 
-    func stage(_ entry: StatusEntry) {
-        guard let repo = repository,
-              let delta = entry.workingTree ?? entry.index
-        else { return }
-        try? repo.add(paths: [delta.newFile.path])
-        Task { await refresh(); select(nil) }
+    /// Runs a mutation, then refreshes. A failure is reported after the
+    /// refresh (which clears stale errors), so it stays on screen.
+    private func perform(_ what: String, _ body: (Repository) throws -> Void) {
+        guard let repo = repository else { return }
+        var failure: String?
+        do {
+            try body(repo)
+        } catch {
+            failure = "\(what) failed: \(Self.describe(error))"
+        }
+        Task {
+            await refresh()
+            select(nil)
+            if let failure { errorMessage = failure }
+        }
     }
 
+    private static func describe(_ error: Error) -> String {
+        if let error = error as? SwiftGitXError { return error.message }
+        return error.localizedDescription
+    }
+
+    /// Paths a delta touches (both sides of a rename).
+    private static func paths(of delta: Diff.Delta) -> [String] {
+        Array(Set([delta.oldFile.path, delta.newFile.path].filter { !$0.isEmpty })).sorted()
+    }
+
+    func stage(_ entry: StatusEntry) {
+        guard let delta = entry.workingTree else { return }
+        perform("stage") { try $0.add(paths: Self.paths(of: delta)) }
+    }
+
+    /// One index write and one refresh for the whole working tree.
     func stageAll() {
-        for entry in status where entry.workingTree != nil {
-            stage(entry)
-        }
+        let paths = unstaged.compactMap(\.workingTree).flatMap(Self.paths(of:))
+        guard !paths.isEmpty else { return }
+        perform("stage all") { try $0.add(paths: Array(Set(paths)).sorted()) }
     }
 
     func unstage(_ entry: StatusEntry) {
-        guard let repo = repository,
-              let delta = entry.index
-        else { return }
-        // Unstage = reset the index entry to HEAD. HEAD can be unborn
-        // on a fresh repo; then there is nothing staged anyway.
-        if let head = try? repo.HEAD as? Branch,
-           let headCommit = head.target as? Commit {
-            try? repo.reset(from: headCommit, paths: [delta.newFile.path])
+        guard let delta = entry.index else { return }
+        let paths = Self.paths(of: delta)
+        perform("unstage") { repo in
+            // Unstage = reset the index entries to HEAD. On an unborn
+            // branch there is no HEAD commit: unstaging means dropping
+            // the entries from the index (the files stay on disk).
+            if let head = try? repo.HEAD as? Branch,
+               let headCommit = head.target as? Commit {
+                try repo.reset(from: headCommit, paths: paths)
+            } else {
+                try GitCLI.run(
+                    ["rm", "--cached", "--quiet", "--"] + paths, cwd: repo.workingDirectory)
+                    .check()
+            }
         }
-        Task { await refresh(); select(nil) }
+    }
+
+    /// What discarding a working-tree entry does, for the confirmation.
+    enum DiscardKind {
+        /// Untracked: the file goes to the Trash.
+        case trashUntracked
+        /// Tracked: working-tree edits are replaced with the staged (or
+        /// committed) content. Staged changes are kept.
+        case revertEdits
+    }
+
+    func discardKind(_ entry: StatusEntry) -> DiscardKind {
+        entry.status.contains(.workingTreeNew) ? .trashUntracked : .revertEdits
     }
 
     func discard(_ entry: StatusEntry) {
-        guard let repo = repository,
-              let delta = entry.workingTree ?? entry.index
-        else { return }
-        try? repo.restore(
-            RestoreOption([.workingTree, .staged]),
-            paths: [delta.newFile.path])
-        Task { await refresh(); select(nil) }
+        guard let delta = entry.workingTree else { return }
+        switch discardKind(entry) {
+        case .trashUntracked:
+            perform("move to Trash") { repo in
+                // Status paths are relative to the working tree, which is
+                // asked of the repository rather than assumed.
+                try FileManager.default.trashItem(
+                    at: repo.workingDirectory.appendingPathComponent(delta.newFile.path),
+                    resultingItemURL: nil)
+            }
+        case .revertEdits:
+            // Working tree only, like `git restore <path>`: the row lives
+            // in the Working Tree list, so its staged half isn't touched.
+            perform("discard") { try $0.restore(.workingTree, paths: Self.paths(of: delta)) }
+        }
     }
 
     func commitStaged() async {
@@ -285,46 +342,84 @@ final class GitRepoModel: ObservableObject {
     // MARK: Stash (CLI-backed)
 
     func stashPush() {
-        guard let url = repoURL else { return }
-        _ = GitCLI.run(["stash", "push", "--include-untracked"], cwd: url)
-        Task { await refresh() }
+        stash("stash", ["push", "--include-untracked"])
     }
 
     func stashApply(_ item: StashListItem) {
-        guard let url = repoURL else { return }
-        _ = GitCLI.run(["stash", "apply", "stash@{\(item.id)}"], cwd: url)
-        Task { await refresh() }
+        stash("stash apply", ["apply", "stash@{\(item.id)}"])
     }
 
     func stashPop(_ item: StashListItem) {
-        guard let url = repoURL else { return }
-        _ = GitCLI.run(["stash", "pop", "stash@{\(item.id)}"], cwd: url)
-        Task { await refresh() }
+        stash("stash pop", ["pop", "stash@{\(item.id)}"])
     }
 
     func stashDrop(_ item: StashListItem) {
+        stash("stash drop", ["drop", "stash@{\(item.id)}"])
+    }
+
+    private func stash(_ what: String, _ arguments: [String]) {
         guard let url = repoURL else { return }
-        _ = GitCLI.run(["stash", "drop", "stash@{\(item.id)}"], cwd: url)
-        Task { await refresh() }
+        perform(what) { _ in try GitCLI.run(["stash"] + arguments, cwd: url).check() }
     }
 }
 
-/// Thin wrapper for shelling out to git (stash only, until SwiftGitX
-/// wraps it).
+/// Thin wrapper for shelling out to git, for what SwiftGitX doesn't wrap
+/// (stashes, removing index entries on an unborn branch).
 enum GitCLI {
+    struct Result {
+        let status: Int32
+        let output: String
+        let errorOutput: String
+
+        var succeeded: Bool { status == 0 }
+
+        struct Failure: LocalizedError {
+            let errorDescription: String?
+        }
+
+        /// Throws git's own message when the command failed.
+        func check() throws {
+            guard !succeeded else { return }
+            let message = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Failure(errorDescription: message.isEmpty ? "git exited with \(status)" : message)
+        }
+    }
+
     @discardableResult
-    static func run(_ arguments: [String], cwd: URL) -> String {
+    static func run(_ arguments: [String], cwd: URL) -> Result {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = arguments
         process.currentDirectoryURL = cwd
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return "" }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_PAGER"] = "cat"
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do {
+            try process.run()
+        } catch {
+            return Result(status: -1, output: "", errorOutput: error.localizedDescription)
+        }
+        // Drain stderr concurrently: a full stderr pipe would block git
+        // before it closes stdout.
+        var errorData = Data()
+        let drained = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            errorData = err.fileHandleForReading.readDataToEndOfFile()
+            drained.signal()
+        }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        drained.wait()
         process.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
+        return Result(
+            status: process.terminationStatus,
+            output: String(decoding: data, as: UTF8.self),
+            errorOutput: String(decoding: errorData, as: UTF8.self))
     }
 }
 
