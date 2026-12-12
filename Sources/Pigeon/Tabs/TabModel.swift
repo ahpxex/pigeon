@@ -282,6 +282,12 @@ final class TabManager: ObservableObject {
         tab.surfaceView.shutdownSurface()
 
         if tabs.isEmpty {
+            // close() skips windowShouldClose, where a closing window's
+            // manager normally retires; do it here or this window-less
+            // manager stays in TabManager.all. (windowWillClose is no
+            // substitute: SwiftUI sends it for a new window while that
+            // window is still being set up.)
+            terminateAllTabs()
             window?.close()
             return
         }
