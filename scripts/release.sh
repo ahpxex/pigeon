@@ -70,7 +70,11 @@ fi
 if [ ! -d "$ROOT/vendor/ghostty/zig-out/share/ghostty" ]; then
     die "libghostty not built — run scripts/setup.sh (or scripts/build-ghostty.sh)"
 fi
-[ -d "$ROOT/Pigeon.xcodeproj" ] || xcodegen generate
+# Always regenerate: the project is gitignored and generated from
+# project.yml, so an existing one may predate the last project.yml (or
+# source tree) change and silently ship a stale build configuration.
+command -v xcodegen >/dev/null || die "xcodegen missing: brew install xcodegen"
+(cd "$ROOT" && xcodegen generate --quiet) || die "xcodegen generate failed"
 
 if [ -z "$VERSION" ]; then
     VERSION=$(sed -n 's/^ *MARKETING_VERSION: *//p' project.yml | head -1)
