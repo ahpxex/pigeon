@@ -96,6 +96,17 @@ struct TabSidebar: View {
                 if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
                 flagsMonitor = nil
             }
+            // A ⌘ released while another app is active (⌘-Tab away) never
+            // reaches the monitor; resync with the keyboard whenever the
+            // app changes activation.
+            .onReceive(NotificationCenter.default.publisher(
+                for: NSApplication.didResignActiveNotification)) { _ in
+                commandHeld = false
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: NSApplication.didBecomeActiveNotification)) { _ in
+                commandHeld = NSEvent.modifierFlags.contains(.command)
+            }
 
             Spacer(minLength: 0)
 
@@ -332,13 +343,7 @@ struct SidebarResizeHandle: View {
         Color.clear
             .frame(width: 8)
             .contentShape(Rectangle())
-            .onHover { inside in
-                if inside {
-                    NSCursor.resizeLeftRight.push()
-                } else {
-                    NSCursor.pop()
-                }
-            }
+            .cursor(.resizeLeftRight)
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
