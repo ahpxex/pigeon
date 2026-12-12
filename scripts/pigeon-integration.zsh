@@ -96,7 +96,7 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         # is a sentence — Chinese needs no spaces to be one ("3000端口是啥"
         # must reach the agent, "gti" must not).
         if [[ "$prompt" != *" "* && ${#prompt} -le 12 && "$prompt" =~ '^[a-zA-Z0-9._-]+$' ]]; then
-            print -u2 "zsh: command not found: $1"
+            print -ru2 -- "zsh: command not found: $1"
             return 127
         fi
 
@@ -110,13 +110,16 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         setopt localoptions no_notify no_monitor localtraps
         trap '_pigeon_stream_cleanup' EXIT INT TERM
         _pigeon_spinner_start
-        command curl -sN --max-time 600 \
+        # The prompt goes in on stdin: as an argument, curl would read a
+        # line starting with @ ("@config.json 是干嘛的") as a file to upload.
+        print -rn -- "$prompt" \
+        | command curl -sN --max-time 600 \
             -X POST "http://127.0.0.1:${PIGEON_AGENT_PORT}/ask" \
             -H "Content-Type: text/plain; charset=utf-8" \
             -H "Authorization: Bearer ${PIGEON_AGENT_TOKEN}" \
             -H "X-Pigeon-Cwd: $PWD" \
             -H "X-Pigeon-Surface: ${PIGEON_SURFACE_ID:-}" \
-            --data-binary "$prompt" \
+            --data-binary @- \
         | while IFS= read -r line || [[ -n "$line" ]]; do
             _pigeon_spinner_stop
             if [[ "$line" == "${confirm_prefix}"* ]]; then
@@ -124,7 +127,9 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
                 confirm_id="${payload%%$'\1'*}"
                 display="${payload#*$'\1'}"
                 answer=n
-                print -n -- $'\e[?25h\e[33m'"⚠ ${display} — allow? [y/N] "$'\e[0m' > /dev/tty
+                # -r: the message is the model's text; print would turn a
+                # literal \r or \e in it into real control characters.
+                print -rn -- $'\e[?25h\e[33m'"⚠ ${display} — allow? [y/N] "$'\e[0m' > /dev/tty
                 read -q answer < /dev/tty || answer=n
                 print -n -- $'\n\e[?25l' > /dev/tty
                 command curl -s -o /dev/null --max-time 10 \
