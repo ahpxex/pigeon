@@ -1,7 +1,8 @@
 import Foundation
 
-/// The built-in micro-task toolset: everything read-only, everything
-/// fast, everything scoped to the caller's working directory.
+/// The built-in micro-task toolset: read-only inspection plus mutating
+/// tools gated per call (MutationRisk), all relative to the caller's
+/// working directory.
 enum BuiltinTools {
     static let all: [AgentTool] = [
         RunReadOnlyCommand(),
@@ -44,10 +45,10 @@ enum ToolBinaries {
 /// per-binary flag rejection are defense-in-depth on top of that.
 struct RunReadOnlyCommand: AgentTool {
     /// Binary name → absolute path (first match wins). Only these run.
-    /// Nothing here mutates local files, installs, or (with the flag
-    /// rules below) executes other programs. Network reads — HTTP via
-    /// curl, DNS lookups, ping — are allowed: they leave this machine's
-    /// state untouched.
+    /// Several have write or exec modes (git config, curl -o, find
+    /// -exec…); `ReadOnlyPolicies` admits only their reading forms.
+    /// Network reads — HTTP via curl, DNS lookups, ping — are allowed:
+    /// they leave this machine's state untouched.
     static let allowedBinaries: [String] = [
         "ls", "find", "du", "df", "file", "stat", "wc", "head", "tail",
         "cat", "grep", "ps", "lsof", "whoami", "id", "date", "uname",
@@ -55,42 +56,6 @@ struct RunReadOnlyCommand: AgentTool {
         "git", "tree",
         "curl", "ping", "dig", "host", "nslookup", "whois", "netstat",
         "traceroute",
-    ]
-
-    /// Flags that turn an otherwise read-only binary into an arbitrary
-    /// executor or file writer. Rejected wherever they appear.
-    private static let dangerousFlags: [String: [String]] = [
-        "find": ["-exec", "-execdir", "-delete", "-fprint", "-fprintf",
-                 "-fls", "-ok", "-okdir"],
-        // git -c injects config (core.pager/sshCommand/... = arbitrary
-        // exec); the read-only subcommand allowlist is enforced separately.
-        "git": ["-c", "--exec-path", "--upload-pack", "-P"],
-        // curl stays network-only: no writing local files (-o/-O and
-        // friends), no reading stored credentials (netrc), no config
-        // files, no uploads of local files via -T, no talking to local
-        // daemons through unix sockets (Docker's API is code execution).
-        "curl": ["--output", "--remote-name", "--remote-name-all",
-                 "--remote-header-name", "--output-dir", "--create-dirs",
-                 "--cookie-jar", "--dump-header", "--trace",
-                 "--trace-ascii", "--trace-config", "--libcurl",
-                 "--etag-save", "--alt-svc", "--hsts", "--config",
-                 "--upload-file", "--netrc", "--netrc-file",
-                 "--netrc-optional", "--unix-socket",
-                 "--abstract-unix-socket"],
-    ]
-
-    /// Short-option letters for the curl flags above. curl clusters
-    /// short options ("-sSo out.txt"), so equality checks on "-o" alone
-    /// would miss them; any single-dash cluster containing one of these
-    /// is rejected.
-    private static let curlDangerousShortLetters = Set("oOJcDKTn")
-
-    /// git is powerful; only these subcommands are read-only enough.
-    /// ls-remote reaches the network but only lists remote refs.
-    private static let gitSubcommands: Set<String> = [
-        "log", "status", "diff", "show", "branch", "remote", "rev-parse",
-        "describe", "ls-files", "blame", "tag", "shortlog", "config",
-        "cat-file", "count-objects", "grep", "ls-remote",
     ]
 
     var spec: AgentToolSpec {
@@ -136,24 +101,14 @@ struct RunReadOnlyCommand: AgentTool {
             guard let path = Self.resolve(first) else {
                 return reject("'\(first)' is not in the read-only allowlist", display: displayString(rawStages))
             }
-            if let bad = Self.dangerousFlags[first]?.first(where: { flag in
-                argv.contains { $0 == flag || $0.hasPrefix(flag + "=") }
-            }) {
-                return reject("'\(bad)' is not allowed for \(first)", display: displayString(rawStages))
+            do {
+                let prepared = try ReadOnlyPolicies.prepare(argv)
+                stages.append(.init(path: path, arguments: prepared.arguments, environment: prepared.environment))
+            } catch let rejection as PolicyRejection {
+                return reject(rejection.reason, display: displayString(rawStages))
+            } catch {
+                return reject("\(error)", display: displayString(rawStages))
             }
-            // curl clusters short options ("-sSo out.txt" writes a file);
-            // reject any single-dash cluster carrying a blocked letter.
-            if first == "curl", let bad = argv.dropFirst().first(where: { arg in
-                arg.hasPrefix("-") && !arg.hasPrefix("--")
-                    && arg.dropFirst().contains(where: { Self.curlDangerousShortLetters.contains($0) })
-            }) {
-                return reject("'\(bad)' carries a flag not allowed for curl", display: displayString(rawStages))
-            }
-            if first == "git", let sub = argv.dropFirst().first(where: { !$0.hasPrefix("-") }),
-               !Self.gitSubcommands.contains(sub) {
-                return reject("git \(sub) is not a read-only subcommand", display: displayString(rawStages))
-            }
-            stages.append(.init(path: path, arguments: Array(argv.dropFirst())))
         }
 
         // Network lookups get more slack than local reads: a slow API or
@@ -163,7 +118,8 @@ struct RunReadOnlyCommand: AgentTool {
         ]
         let touchesNetwork = rawStages.contains { argv in
             argv.first.map(networkBinaries.contains) == true
-                || (argv.first == "git" && argv.contains("ls-remote"))
+                || (argv.first == "git"
+                    && (try? GitPolicy.invocation(Array(argv.dropFirst())))?.subcommand == "ls-remote")
         }
         let result = await ProcessRunner.run(
             pipeline: stages, cwd: cwd,
@@ -175,7 +131,7 @@ struct RunReadOnlyCommand: AgentTool {
     }
 
     private func reject(_ reason: String, display: String) -> AgentToolResult {
-        AgentToolResult(ok: false, output: "command rejected: \(reason)", display: "拒绝: \(display) (\(reason))")
+        AgentToolResult(ok: false, output: "command rejected: \(reason)", display: "rejected: \(display) (\(reason))")
     }
 
     private func displayString(_ stages: [[String]]) -> String {
@@ -263,66 +219,3 @@ struct ReadFileHead: AgentTool {
     }
 }
 
-/// Shared subprocess runner. Executes an argv pipeline directly — no
-/// shell is ever involved, so there is no metacharacter interpretation.
-/// Stages are chained with in-process pipes.
-enum ProcessRunner {
-    struct Stage {
-        var path: String       // absolute, allowlist-resolved
-        var arguments: [String]
-    }
-
-    struct Result {
-        var exitCode: Int32
-        var output: String
-    }
-
-    static func run(pipeline: [Stage], cwd: String, timeout: TimeInterval, outputLimit: Int) async -> Result {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                var processes: [Process] = []
-                let outputPipe = Pipe()
-                var previousOutput: Pipe? = nil
-
-                for (index, stage) in pipeline.enumerated() {
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: stage.path)
-                    process.arguments = stage.arguments
-                    process.currentDirectoryURL = URL(fileURLWithPath: cwd)
-                    if let previousOutput { process.standardInput = previousOutput }
-                    let isLast = index == pipeline.count - 1
-                    if isLast {
-                        process.standardOutput = outputPipe
-                        process.standardError = outputPipe
-                    } else {
-                        let stagePipe = Pipe()
-                        process.standardOutput = stagePipe
-                        previousOutput = stagePipe
-                    }
-                    processes.append(process)
-                }
-
-                do {
-                    for process in processes { try process.run() }
-                } catch {
-                    processes.forEach { if $0.isRunning { $0.terminate() } }
-                    continuation.resume(returning: Result(exitCode: -1, output: "failed to run: \(error.localizedDescription)"))
-                    return
-                }
-
-                let deadline = DispatchTime.now() + timeout
-                DispatchQueue.global().asyncAfter(deadline: deadline) {
-                    processes.forEach { if $0.isRunning { $0.terminate() } }
-                }
-
-                let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                processes.forEach { $0.waitUntilExit() }
-                var output = String(decoding: data.prefix(outputLimit), as: UTF8.self)
-                if data.count > outputLimit { output += "\n… (output truncated)" }
-                continuation.resume(returning: Result(
-                    exitCode: processes.last?.terminationStatus ?? -1,
-                    output: output))
-            }
-        }
-    }
-}

@@ -54,11 +54,11 @@ enum AgentRuntime {
         change. Reversible operations (move, copy, create, trash, git \
         add/commit, git fetch/pull/clone) run immediately. To delete, \
         ALWAYS prefer `trash` over rm — it's recoverable and needs no \
-        confirmation. Destructive or outward-facing calls (rm, git clean, \
-        git reset --hard, git push, overwriting an existing file) prompt \
-        the user: set `intent` to one short sentence in the user's \
-        language saying exactly what happens. If the user declines, stop \
-        and acknowledge — never retry.
+        confirmation. Calls that delete, overwrite, discard uncommitted \
+        work, publish (git push), or write outside the working directory \
+        or into hidden paths prompt the user: always set `intent` to one \
+        short sentence in the user's language saying exactly what \
+        happens. If the user declines, stop and acknowledge — never retry.
         - Keep the final answer under ~15 lines.
 
         Context: working directory is \(cwd), OS is macOS.
@@ -148,8 +148,23 @@ enum AgentRuntime {
             return result
         }
 
-        let arguments = (try? JSONSerialization.jsonObject(
-            with: Data(call.function.arguments.utf8))) as? [String: Any] ?? [:]
+        // Empty arguments are a valid "no arguments" call; anything else
+        // must be a JSON object. A truncated stream (finish_reason
+        // "length") leaves half an object — never run a tool on a guess.
+        let rawArguments = call.function.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        let arguments: [String: Any]
+        if rawArguments.isEmpty {
+            arguments = [:]
+        } else if let parsed = (try? JSONSerialization.jsonObject(with: Data(rawArguments.utf8))) as? [String: Any] {
+            arguments = parsed
+        } else {
+            let result = AgentToolResult(
+                ok: false,
+                output: "tool arguments were not a valid JSON object (possibly cut off); nothing was run",
+                display: "\(call.function.name): invalid arguments")
+            continuation.yield(.toolEnd(name: call.function.name, ok: false, summary: result.display))
+            return result
+        }
         let summary = toolSummary(name: call.function.name, arguments: arguments)
 
         // Permission gate: reversible calls run freely; a destructive
