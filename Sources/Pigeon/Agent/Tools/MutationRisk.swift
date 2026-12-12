@@ -53,12 +53,14 @@ enum MutationRisk {
         case "chmod":
             // First operand is the mode, and a mode can itself start with
             // "-" (`chmod -wx f`, `chmod -a <acl entry> f`): chmod takes a
-            // dashed token whose first letter is a mode letter (or "a")
-            // as the mode and stops reading options there.
-            let modeLetters = Set("rstuwxXgoa")
-            let parsed = BSDArguments(args, isOption: { !modeLetters.contains($0.dropFirst().first!) })
-            return parsed.operands.dropFirst()
-                .lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
+            // dashed token whose first byte after "-" is a mode letter (or
+            // "a") as the mode and stops reading options there. The ACL
+            // forms -E/-C/-N/-i/-I take no mode: every operand is a file.
+            let modeLetters = Set("rstuwxXgoa".utf8)
+            let parsed = BSDArguments(args, isOption: { !modeLetters.contains(Array($0.utf8)[1]) })
+            let files = parsed.flags.contains(where: "ECNiI".contains)
+                ? parsed.operands[...] : parsed.operands.dropFirst()
+            return files.lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
         default:
             return nil
         }
@@ -95,12 +97,12 @@ enum MutationRisk {
         let sources = paths.dropLast()
 
         // mv always carries a directory's contents; cp only recursively.
-        // cp -L (the last of -H/-L/-P wins; -a means -P) copies what
-        // symlinks inside the tree point at, so that is what lands.
+        // cp copies what symlinks inside the tree point at when the last
+        // of -H/-L/-P/-r/-a is -L or -r (macOS cp -r is -RL; -a is -RP;
+        // -H follows only the operands, which are resolved anyway).
         let recursive = binary == "mv" || args.has("R") || args.has("r") || args.has("a")
-        let carried: TreeWalk? = recursive
-            ? (binary == "cp" && args.last(of: "HLPa") == "L" ? .followingSymlinks : .physical)
-            : nil
+        let followsLinks = binary == "cp" && [Character("L"), "r"].contains(args.last(of: "HLPra"))
+        let carried: TreeWalk? = recursive ? (followsLinks ? .followingSymlinks : .physical) : nil
         if let placement = transferReason(
             sources: Array(sources), destination: destination, carrying: carried, cwd: cwd) {
             return placement
@@ -264,6 +266,11 @@ enum MutationRisk {
     /// it starts with "-" (`cp -R a -dir dest` copies `-dir`). Flags
     /// are kept in order because for several of them the last one wins
     /// (-n/-f/-i, -H/-L/-P).
+    ///
+    /// Clusters are read byte by byte, as getopt does: a Swift Character
+    /// is a grapheme, so "-r" followed by a combining mark would be one
+    /// letter here but two option bytes to the tool. A non-ASCII byte is
+    /// recorded as U+FFFD (the tools reject it as an unknown option).
     private struct BSDArguments {
         private(set) var flags: [Character] = []
         private(set) var operands: [String] = []
@@ -276,14 +283,17 @@ enum MutationRisk {
             var index = 0
             scan: while index < args.count {
                 let token = args[index]
+                let bytes = Array(token.utf8)
                 if token == "--" { index += 1; break }
-                guard token.hasPrefix("-"), token.count > 1, isOption(token) else { break }
+                guard bytes.count > 1, bytes[0] == UInt8(ascii: "-"), isOption(token) else { break }
                 index += 1
-                for (offset, letter) in token.dropFirst().enumerated() {
+                for position in 1..<bytes.count {
+                    let letter: Character = bytes[position] < 0x80
+                        ? Character(Unicode.Scalar(bytes[position])) : "\u{FFFD}"
                     flags.append(letter)
                     if valueOptions.contains(letter) {
                         // "-tVALUE" carries it inline; "-t VALUE" in the next token.
-                        if offset == token.count - 2 { index += 1 }
+                        if position == bytes.count - 1 { index += 1 }
                         continue scan
                     }
                 }
