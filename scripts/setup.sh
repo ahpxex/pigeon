@@ -45,7 +45,9 @@ if [ "$CHECKED_OUT" != "$GHOSTTY_TAG" ]; then
   exit 1
 fi
 
-# Pigeon-local patches (config isolation, see patches/*.patch).
+# Pigeon-local kernel patches (patches/*.patch), applied in filename order and
+# skipped when already applied. What each changes and why: CLAUDE.md (patches/)
+# and the comments the patch adds.
 for patch in "$ROOT"/patches/*.patch; do
   [ -e "$patch" ] || continue
   if ! git -C "$ROOT/vendor/ghostty" apply --check "$patch" 2>/dev/null; then
