@@ -55,7 +55,11 @@ enum AgentClient {
         }
     }
 
-    /// POST /ask and stream the answer. Deliberately a raw socket, not
+    /// POST /ask and stream the answer. With `disconnectAfter`, the
+    /// connection is dropped as soon as the output contains that text —
+    /// what Ctrl+C in the shell does to the hook's curl.
+    ///
+    /// Deliberately a raw socket, not
     /// URLSession: its AsyncBytes buffers small amounts, which deadlocks
     /// against a stream that pauses awaiting /confirm — the sentinel
     /// would sit in the buffer while both sides wait. Confirmation
@@ -63,7 +67,8 @@ enum AgentClient {
     /// rewritten in the returned text as "[confirm-request] <display>".
     static func ask(
         port: Int, token: String, prompt: String, cwd: String,
-        timeout: Double, confirm: String, surface: String?
+        timeout: Double, confirm: String, surface: String?,
+        disconnectAfter: String? = nil
     ) async throws -> (status: Int, raw: String) {
         let body = Data(prompt.utf8)
         var head = "POST /ask HTTP/1.1\r\n"
@@ -81,7 +86,9 @@ enum AgentClient {
 
         return try await withThrowingTaskGroup(of: (Int, String).self) { group in
             group.addTask {
-                try await readAnswer(from: stream, port: port, token: token, confirm: confirm)
+                try await readAnswer(
+                    from: stream, port: port, token: token, confirm: confirm,
+                    disconnectAfter: disconnectAfter)
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
@@ -125,7 +132,7 @@ enum AgentClient {
 
     private static func readAnswer(
         from stream: AsyncThrowingStream<Data, Error>,
-        port: Int, token: String, confirm: String
+        port: Int, token: String, confirm: String, disconnectAfter: String?
     ) async throws -> (Int, String) {
         var status = -1
         var headersDone = false
@@ -172,6 +179,11 @@ enum AgentClient {
                 await process(decoder.feed(rest))
             }
             if decoder.finished { break }
+            if let marker = disconnectAfter,
+               String(decoding: raw, as: UTF8.self).contains(marker) {
+                raw.append(Data("[disconnected]\n".utf8))
+                break  // ends the stream, which cancels the connection
+            }
         }
         if !lineBuffer.isEmpty { await handleLine(lineBuffer) }
         return (status, String(decoding: raw, as: UTF8.self))

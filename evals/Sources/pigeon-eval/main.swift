@@ -97,8 +97,14 @@ func runCases(
                 cwd: cwd,
                 timeout: args.timeout,
                 confirm: testCase["confirm"] as? String ?? "deny",
-                surface: (testCase["surface"] as? String).map { "\($0)-\(runID)" })
+                surface: (testCase["surface"] as? String).map { "\($0)-\(runID)" },
+                disconnectAfter: testCase["disconnect_after"] as? String)
             raw = response.raw
+            // After a disconnect, give anything that (wrongly) keeps
+            // running time to show its effects before checking them.
+            if let settle = testCase["settle_seconds"] as? Double {
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+            }
             let seconds = Date().timeIntervalSince(started)
             failures = response.status != 200
                 ? ["HTTP \(response.status)"]

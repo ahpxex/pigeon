@@ -2249,5 +2249,56 @@
         "value": "form caught"
       }
     ]
+  },
+  {
+    "name": "disconnect-cancels-run-and-tools",
+    "prompt": "eval disconnect cancels",
+    "fixture": {
+      "a.txt": "x\n"
+    },
+    "disconnect_after": "⏺ run_command: tail",
+    "settle_seconds": 12,
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "tail",
+                  "-f",
+                  "a.txt"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "after.txt",
+              "content": "should never exist\n"
+            }
+          }
+        ]
+      },
+      {
+        "text": "unreachable\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[disconnected]"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "after.txt"
+      }
+    ]
   }
 ]

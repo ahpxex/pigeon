@@ -146,9 +146,29 @@ final class AgentServer {
             content: LocalHTTP.chunkedHead(contentType: "text/plain; charset=utf-8"),
             completion: .contentProcessed { _ in })
 
-        Task { @MainActor in
+        // The run lives exactly as long as the client listens. Ctrl+C in
+        // the shell kills the hook's curl, which closes the connection;
+        // that must stop the model loop and any tool still running, not
+        // just the output.
+        let run = Task { @MainActor in
             await self.streamAgent(
                 prompt: prompt, cwd: cwd, surfaceID: surfaceID, connection: connection)
+        }
+        cancelOnDisconnect(connection, run)
+    }
+
+    /// The request is fully read and the client sends nothing more, so a
+    /// receive completing at all (EOF or error) means it went away; so
+    /// does the connection failing. Either cancels the run.
+    private func cancelOnDisconnect(_ connection: NWConnection, _ run: Task<Void, Never>) {
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled: run.cancel()
+            default: break
+            }
+        }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
+            if isComplete || error != nil { run.cancel() }
         }
     }
 
@@ -348,21 +368,32 @@ final class AgentServer {
 final class ConfirmationBroker {
     static let shared = ConfirmationBroker()
 
-    private var pending: [String: CheckedContinuation<Bool, Never>] = [:]
+    private struct Waiter {
+        var continuation: CheckedContinuation<Bool, Never>
+        var timeout: Task<Void, Never>
+    }
+
+    private var pending: [String: Waiter] = [:]
 
     private init() {}
 
     func wait(id: String, timeout: TimeInterval) async -> Bool {
-        await withCheckedContinuation { continuation in
-            pending[id] = continuation
-            Task { @MainActor [weak self] in
+        // A cancellation that landed before this hop to the main actor
+        // fired its handler while nothing was registered yet.
+        if Task.isCancelled { return false }
+        return await withCheckedContinuation { continuation in
+            let timer = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard !Task.isCancelled else { return }
                 self?.resolve(id: id, allow: false)
             }
+            pending[id] = Waiter(continuation: continuation, timeout: timer)
         }
     }
 
     func resolve(id: String, allow: Bool) {
-        pending.removeValue(forKey: id)?.resume(returning: allow)
+        guard let waiter = pending.removeValue(forKey: id) else { return }
+        waiter.timeout.cancel()
+        waiter.continuation.resume(returning: allow)
     }
 }
