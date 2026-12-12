@@ -481,6 +481,22 @@ extension Ghostty {
             flagsChanged(with: event)
         }
 
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            // Reset the position from the (-1, -1) left by mouseExited:
+            // mouse reporting and link hover check whether it's inside.
+            sendMousePos(event)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            // While a button is held the drag keeps reporting positions
+            // (outside the view too), which selection needs.
+            guard let surface, NSEvent.pressedMouseButtons == 0 else { return }
+            // Negative = the pointer left the viewport: the kernel drops
+            // the link hover underline and stops treating it as inside.
+            ghostty_surface_mouse_pos(surface, -1, -1, Ghostty.mods(event.modifierFlags))
+        }
+
         override func mouseMoved(with event: NSEvent) { sendMousePos(event) }
         override func mouseDragged(with event: NSEvent) { sendMousePos(event) }
         override func rightMouseDragged(with event: NSEvent) { sendMousePos(event) }
