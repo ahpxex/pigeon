@@ -163,10 +163,11 @@ let savedProvider = info["defaultProvider"] as? String
 let savedModel = info["defaultModel"] as? String
 
 print("== security preflight ==")
-let securityFailures = await AgentClient.securityPreflight(port: agentPort, token: token)
+let securityFailures = await AgentClient.securityPreflight(
+    port: agentPort, token: token, driverPort: AgentClient.driverPort)
 for failure in securityFailures { print("  FAIL \(failure)") }
 if securityFailures.isEmpty {
-    print("  PASS /ask, /confirm, /activity, /permission reject unauthenticated, wrong-token, origin, host probes; bad framing is refused")
+    print("  PASS /ask, /confirm, /activity, /permission reject unauthenticated, wrong-token, origin, host probes; bad framing refused; driver refuses origin/host probes")
 }
 
 var results: [CaseResult] = []

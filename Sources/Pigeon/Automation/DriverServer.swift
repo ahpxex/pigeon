@@ -48,6 +48,8 @@ final class DriverServer {
 
     private init() {}
 
+    private var port: UInt16 = 0
+
     func startIfConfigured() {
         guard let portString = ProcessInfo.processInfo.environment["PIGEON_DRIVER_PORT"],
               let portNumber = UInt16(portString),
@@ -60,6 +62,9 @@ final class DriverServer {
             Ghostty.logger.error("driver: failed to listen on port \(portNumber)")
             return
         }
+        // Known before the first connection can arrive: the Host check
+        // compares against it.
+        self.port = portNumber
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }
             connection.start(queue: self.queue)
@@ -67,14 +72,48 @@ final class DriverServer {
                 on: connection, maxBodyBytes: 1024 * 1024, queue: self.queue
             ) { [weak self] request in
                 guard let self else { return }
+                guard self.isLocalClient(request) else {
+                    LocalHTTP.send(LocalHTTP.Response(status: 403, error: "forbidden"), on: connection)
+                    return
+                }
                 self.handle(request) { response in
                     LocalHTTP.send(response, on: connection)
                 }
             }
         }
+        // NWListener reports a bind conflict only through the state
+        // callback after start(); a port held by another instance would
+        // otherwise look like success while pigeonctl talks to the other
+        // process. Wait for the outcome before logging it.
+        let settled = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed, .cancelled: settled.signal()
+            default: break
+            }
+        }
         listener.start(queue: queue)
+        _ = settled.wait(timeout: .now() + 5)
+        listener.stateUpdateHandler = nil
+        guard case .ready = listener.state else {
+            Ghostty.logger.error("driver: could not bind 127.0.0.1:\(portNumber) state=\(String(describing: listener.state))")
+            listener.cancel()
+            return
+        }
         self.listener = listener
         Ghostty.logger.info("driver: listening on 127.0.0.1:\(portNumber)")
+    }
+
+    /// The driver types into terminals and hands out the agent token, so
+    /// it gets the same browser defenses as the agent server minus the
+    /// token: a web page can POST text/plain to localhost (and DNS
+    /// rebinding can make it same-origin), but it can't omit Origin on a
+    /// cross-origin request or forge the Host header. curl and pigeonctl
+    /// send neither problem.
+    private func isLocalClient(_ request: LocalHTTP.Request) -> Bool {
+        guard request.headers["origin"] == nil else { return false }
+        let host = request.headers["host"] ?? ""
+        return host == "127.0.0.1:\(port)" || host == "localhost:\(port)"
     }
 
     // MARK: Request handling

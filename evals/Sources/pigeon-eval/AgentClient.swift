@@ -235,7 +235,7 @@ enum AgentClient {
 
     /// The agent server auth red lines (/ask, /confirm and the hook
     /// endpoints), asserted on every run.
-    static func securityPreflight(port: Int, token: String) async -> [String] {
+    static func securityPreflight(port: Int, token: String, driverPort: Int) async -> [String] {
         func probe(headers: [String], body: String, path: String = "/ask", length: String? = nil) -> String {
             var lines = ["POST \(path) HTTP/1.1"] + headers
             lines.append("Content-Length: \(length ?? String(body.utf8.count))")
@@ -267,6 +267,9 @@ enum AgentClient {
                 headers: [host, auth, "X-Pad: " + String(repeating: "a", count: 20_000)], body: "ping"), 431),
             ("chunked request body", port, probe(
                 headers: [host, auth, "Transfer-Encoding: chunked"], body: "0\r\n\r\n"), 501),
+            // The driver types into terminals and hands out the token.
+            ("driver browser origin", driverPort, "GET /agent/info HTTP/1.1\r\nHost: 127.0.0.1:\(driverPort)\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n", 403),
+            ("driver dns-rebinding host", driverPort, "GET /agent/info HTTP/1.1\r\nHost: pigeon.evil.example:\(driverPort)\r\nConnection: close\r\n\r\n", 403),
         ]
         var failures: [String] = []
         for (name, target, request, expected) in probes {
