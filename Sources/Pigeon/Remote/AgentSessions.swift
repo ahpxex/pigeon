@@ -115,7 +115,8 @@ final class AgentSessions {
     /// the pty's foreground process group right now; `reporter` is the
     /// process that ran the hook (nil from reporters that predate it).
     func record(
-        _ report: HookReport, surfaceID: String, foregroundGroup: pid_t?, reporter: pid_t?
+        _ report: HookReport, surfaceID: String, foregroundGroup: pid_t?, reporter: pid_t?,
+        continuesSession: Bool = false
     ) {
         let now = Date()
         launched.removeValue(forKey: surfaceID)
@@ -141,6 +142,12 @@ final class AgentSessions {
         }
 
         switch report.event {
+        case "ping" where continuesSession && session.active:
+            // The running conversation carries on (after a compaction):
+            // not a new session, nothing to announce.
+            sessions[surfaceID] = session
+            return
+
         case "ping":
             session.active = true
             session.attention = nil

@@ -21,6 +21,12 @@ final class TabActivityMonitor {
         /// The title summarizer re-titles the tab once per submission.
         var submitCount = 0
 
+        /// The conversation (host session id) and the agent's process
+        /// group last reported for this tab, to tell a SessionStart that
+        /// continues the running conversation from a new one.
+        fileprivate var agentSessionID: String?
+        fileprivate var agentGroup: pid_t?
+
         fileprivate var accumulatedWorkSeconds: TimeInterval = 0
         fileprivate var busyStartedAt: Date?
         /// `workSeconds` at the moment of the latest submission.
@@ -83,6 +89,18 @@ final class TabActivityMonitor {
         var activity = activities[tab.id] ?? Activity()
         let wasBusy = activity.isBusy || tab.isBusy
         let outline = AgentOutlineStore.outline(for: surfaceID)
+        let foreground = tab.surfaceView.foregroundProcessGroup
+        // Same conversation in the same process: a SessionStart after a
+        // compaction, not a new session. A resumed conversation in a new
+        // process (different group) is a new session — that is when a
+        // dead process's stale busy state must be cleared.
+        let continuesSession = event == "ping"
+            && report.sessionID != nil && report.sessionID == activity.agentSessionID
+            && foreground != nil && foreground == activity.agentGroup
+        if let id = report.sessionID {
+            activity.agentSessionID = id
+            activity.agentGroup = foreground
+        }
 
         switch event {
         case "busy":
@@ -115,6 +133,9 @@ final class TabActivityMonitor {
             // session record cares (AgentSessions).
             break
 
+        case "ping" where continuesSession:
+            activity.lastEventAt = now
+
         default: // ping: a new idle session baseline
             // A new session also repairs stale state from a previous
             // process that died without delivering idle. Do not count
@@ -128,8 +149,9 @@ final class TabActivityMonitor {
         activities[tab.id] = activity
         AgentSessions.shared.record(
             report, surfaceID: surfaceID,
-            foregroundGroup: tab.surfaceView.foregroundProcessGroup,
-            reporter: reporter)
+            foregroundGroup: foreground,
+            reporter: reporter,
+            continuesSession: continuesSession)
         return true
     }
 

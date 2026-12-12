@@ -21,6 +21,12 @@ struct HookReport {
     let notificationType: String?
     /// The agent process is going away (SessionEnd / pi shutdown).
     let ended: Bool
+    /// The host's conversation id (Claude Code, Codex). A SessionStart
+    /// carrying the id of the conversation already running is that same
+    /// conversation continuing — Claude Code fires one after compacting,
+    /// possibly mid-turn. (The host's own `source` field, which says
+    /// "compact", is shadowed by the source the reporter splices in.)
+    let sessionID: String?
 
     static let events: Set<String> = ["busy", "idle", "ping", "attention"]
 
@@ -39,6 +45,7 @@ struct HookReport {
         notificationType = json["notification_type"] as? String
         ended = json["hook_event_name"] as? String == "SessionEnd"
             || json["ended"] as? Bool == true
+        sessionID = Self.text(json["session_id"])
     }
 
     /// Convenience for callers that only have the core fields (driver).
@@ -51,6 +58,7 @@ struct HookReport {
         attentionCleared = false
         notificationType = nil
         ended = false
+        sessionID = nil
     }
 
     /// Claude Code notifications that do not mean "blocked on the user".

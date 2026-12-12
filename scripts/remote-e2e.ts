@@ -237,6 +237,25 @@ try {
     JSON.stringify(longJSON.events.map((e: any) => [e.session, e.agent])));
   await fire("idle", "claude-code", { hook_event_name: "Stop" }).output;
 
+  // Claude Code fires SessionStart again after compacting — mid-turn when
+  // it compacts automatically. Same conversation, same process: still the
+  // same session, still working.
+  const sid = { session_id: "conv-1" };
+  await fire("ping", "claude-code", { hook_event_name: "SessionStart", ...sid }).output;
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "long task", ...sid }).output;
+  const beforeCompact = (await pigeonJSON("events")).cursor;
+  await fire("ping", "claude-code", { hook_event_name: "SessionStart", ...sid }).output;
+  check("SessionStart of the running conversation keeps it working",
+    (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID)?.state === "working");
+  check("…and announces no new session",
+    !(await pigeonJSON("events", "--since", String(beforeCompact), "--wait", "0")).events
+      .some((e: any) => e.kind === "started"));
+  await fire("ping", "claude-code", { hook_event_name: "SessionStart", session_id: "conv-2" }).output;
+  check("SessionStart of another conversation is a new session",
+    (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID)?.state === "idle"
+      && (await pigeonJSON("events", "--since", String(beforeCompact), "--wait", "0")).events
+        .some((e: any) => e.kind === "started"));
+
   // --- attention -------------------------------------------------------------
   await fire("attention", "claude-code", {
     hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting",
