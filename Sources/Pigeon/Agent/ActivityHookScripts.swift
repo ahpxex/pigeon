@@ -6,7 +6,7 @@ import Foundation
 extension ActivityHooks {
     /// Bumped whenever the script or extension changes; installed copies
     /// without the current marker are rewritten on launch.
-    static let reporterVersionMarker = "pigeon-activity-v4"
+    static let reporterVersionMarker = "pigeon-activity-v5"
 
     /// `pigeon-activity <event> <source> [hook-input.json]`
     ///
@@ -27,9 +27,10 @@ extension ActivityHooks {
     /// decision. Printing nothing leaves the host's own prompt in charge.
     static let reporterScript = """
         #!/bin/sh
-        # pigeon-activity-v4
-        # (supersedes pigeon-activity-v3: older Pigeon builds look for that
-        # marker and must keep accepting this script instead of rewriting it)
+        # pigeon-activity-v5
+        # (supersedes pigeon-activity-v4 and pigeon-activity-v3: older Pigeon
+        # builds look for those markers and must keep accepting this script
+        # instead of rewriting it)
         # pigeon-activity — installed by Pigeon (Settings → Agent).
         # Reports coding-agent state to the Pigeon tab that launched the
         # agent. Called as:
@@ -74,12 +75,15 @@ extension ActivityHooks {
         fi
 
         # Wait for Pigeon to accept the event before the hook exits, so the
-        # host can't tear the request down before it is delivered.
+        # host can't tear the request down before it is delivered. The
+        # reporter's pid lets Pigeon check that the agent really is the job
+        # in the terminal's foreground before it allows typing into it.
         printf '%s' "$body" | /usr/bin/curl --noproxy '*' --silent --fail --output /dev/null \\
           --connect-timeout 0.25 --max-time 2 \\
           -X POST "http://127.0.0.1:$PIGEON_AGENT_PORT/activity" \\
           -H "Authorization: Bearer $PIGEON_AGENT_TOKEN" \\
           -H "X-Pigeon-Surface: $PIGEON_SURFACE_ID" \\
+          -H "X-Pigeon-Reporter: $$" \\
           -H "Content-Type: application/json" -H "Expect:" \\
           --data-binary @- >/dev/null 2>&1
         # Activity reporting must never break the coding agent itself.
@@ -89,9 +93,10 @@ extension ActivityHooks {
     static let piExtensionSource = #"""
         import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-        // pigeon-activity-v4
-        // (supersedes pigeon-activity-v3: older Pigeon builds look for that
-        // marker and must keep accepting this file instead of rewriting it)
+        // pigeon-activity-v5
+        // (supersedes pigeon-activity-v4 and pigeon-activity-v3: older Pigeon
+        // builds look for those markers and must keep accepting this file
+        // instead of rewriting it)
         // pigeon-activity — installed by Pigeon (Settings → Agent).
         // Reports pi's run state to the Pigeon tab that launched it: the
         // sidebar spinner, the message outline, the final reply of each
@@ -110,6 +115,7 @@ extension ActivityHooks {
                 headers: {
                   Authorization: `Bearer ${token}`,
                   "X-Pigeon-Surface": surface,
+                  "X-Pigeon-Reporter": String(process.pid),
                   "Content-Type": "application/json",
                 },
                 body: JSON.stringify({ ...fields, event, source: "pi" }),

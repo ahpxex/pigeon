@@ -108,8 +108,8 @@ enum ControlText {
         let surfaceID = tab.surfaceView.agentSurfaceID
         var out = header(tab) + "\n"
         if !agentInForeground(tab) {
-            out += "  the agent is no longer in the foreground (exited without saying so, "
-                + "or suspended); it can't be messaged\n"
+            out += "  the agent isn't the program in the terminal's foreground (exited without "
+                + "saying so, suspended, or running in the background); it can't be messaged\n"
         }
         for request in PermissionBroker.shared.requests(for: surfaceID) {
             out += "  needs approval \(request.id): \(oneLine(request.summaryLine, max: 160))\n"

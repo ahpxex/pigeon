@@ -62,23 +62,14 @@ final class TabActivityMonitor {
         activities[tabID]
     }
 
-    /// Apply one authenticated hook event. Returns false when the surface
-    /// no longer exists so the reporter receives a non-success response
-    /// instead of mistaking a dropped event for an accepted one.
-    @discardableResult
-    func handleHookActivity(
-        surfaceID: String,
-        event: String,
-        prompt: String? = nil,
-        source: String? = nil
-    ) -> Bool {
-        handle(HookReport(event: event, source: source, prompt: prompt), surfaceID: surfaceID)
-    }
-
     /// Apply one hook report: the spinner/unread/outline state here, the
-    /// conversation and waiting state in AgentSessions.
+    /// conversation and waiting state in AgentSessions. `reporter` is the
+    /// pid of the process that ran the hook, when it said. Returns false
+    /// when the surface no longer exists, so the reporter receives a
+    /// non-success response instead of mistaking a dropped event for an
+    /// accepted one.
     @discardableResult
-    func handle(_ report: HookReport, surfaceID: String) -> Bool {
+    func handle(_ report: HookReport, surfaceID: String, reporter: pid_t? = nil) -> Bool {
         let event = report.event
         let prompt = event == "busy" ? report.prompt : nil
         let source = report.source
@@ -137,7 +128,8 @@ final class TabActivityMonitor {
         activities[tab.id] = activity
         AgentSessions.shared.record(
             report, surfaceID: surfaceID,
-            foregroundGroup: tab.surfaceView.foregroundProcessGroup)
+            foregroundGroup: tab.surfaceView.foregroundProcessGroup,
+            reporter: reporter)
         return true
     }
 

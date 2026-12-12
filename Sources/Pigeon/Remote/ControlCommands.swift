@@ -393,9 +393,11 @@ struct ControlContext {
         }
     }
 
-    /// Typing is only safe while the agent that reported in is still the
-    /// pty's foreground process group: after a crash or kill (no final
-    /// hook) the shell is back in front, and text would run as commands.
+    /// Typing is only safe while the agent that reported in is the pty's
+    /// foreground process group: after a crash or kill (no final hook)
+    /// the shell is back in front and text would run as commands; with
+    /// the agent in the background, text would go to whatever job is in
+    /// front.
     private func typingProblem(_ tab: TerminalTab) -> Response? {
         let id = ControlText.shortID(tab)
         guard let record = store.sessions[tab.surfaceView.agentSurfaceID], record.active else {
@@ -404,8 +406,9 @@ struct ControlContext {
         guard let agentGroup = record.agentProcessGroup,
               tab.surfaceView.foregroundProcessGroup == agentGroup
         else {
-            return .fail(409, "the agent in \(id) is no longer in the foreground (it may have exited); "
-                + "refusing to type into whatever replaced it.")
+            return .fail(409, "the agent in \(id) isn't the program in the terminal's foreground "
+                + "(it may have exited, or it runs in the background); "
+                + "refusing to type into whatever is in front.")
         }
         return nil
     }

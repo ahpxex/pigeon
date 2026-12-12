@@ -42,8 +42,11 @@ extension AgentServer {
             respond(connection, status: 400)
             return
         }
+        // The process that ran the hook (the reporter script, or pi
+        // itself); older reporters don't send it.
+        let reporter = request.headers["x-pigeon-reporter"].flatMap { pid_t($0) }.flatMap { $0 > 1 ? $0 : nil }
         Task { @MainActor in
-            let accepted = TabActivityMonitor.shared.handle(report, surfaceID: surfaceID)
+            let accepted = TabActivityMonitor.shared.handle(report, surfaceID: surfaceID, reporter: reporter)
             self.respond(connection, status: accepted ? 200 : 404)
         }
     }

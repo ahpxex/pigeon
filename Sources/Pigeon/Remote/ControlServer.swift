@@ -277,6 +277,22 @@ enum ProcessAncestry {
         return false
     }
 
+    /// Whether `pid` or one of its ancestors (below the app) is in
+    /// process group `group`. A hook's reporter is a child of the agent
+    /// (or the agent itself), possibly in a group of its own, so the
+    /// agent's group shows up somewhere along its parents.
+    static func lineage(of pid: pid_t, app: pid_t, includesGroup group: pid_t) -> Bool {
+        var current = pid
+        for _ in 0..<64 {
+            guard current > 1, current != app, let process = info(of: current) else { return false }
+            if process.kp_eproc.e_pgid == group { return true }
+            let parent = process.kp_eproc.e_ppid
+            guard parent != current else { return false }
+            current = parent
+        }
+        return false
+    }
+
     /// Where a caller runs relative to this app's process tree.
     enum Origin {
         /// The chain of parents reaches launchd without passing the app.

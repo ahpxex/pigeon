@@ -79,21 +79,30 @@ final class AgentSessions {
     // MARK: Hook input
 
     /// Apply a hook report for a surface that exists. `foregroundGroup` is
-    /// the pty's foreground process group right now — hooks fire from
-    /// inside the running agent, so this is the agent's group.
-    func record(_ report: HookReport, surfaceID: String, foregroundGroup: pid_t?) {
+    /// the pty's foreground process group right now; `reporter` is the
+    /// process that ran the hook (nil from reporters that predate it).
+    func record(
+        _ report: HookReport, surfaceID: String, foregroundGroup: pid_t?, reporter: pid_t?
+    ) {
         let now = Date()
         var session = sessions[surfaceID] ?? Session(source: report.source ?? "agent")
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
         session.lastEventAt = now
         if !report.ended {
-            // Hooks normally fire while the agent owns the terminal, but a
-            // headless run (`claude -p … &`) reports with the shell in
-            // front. Only a program the shell started counts as the agent;
-            // otherwise nothing may be typed into this tab.
-            session.agentProcessGroup = foregroundGroup.flatMap {
-                ProcessAncestry.isShellJob(foregroundGroup: $0, app: getpid()) ? $0 : nil
+            // Hooks normally fire while the agent owns the terminal, but
+            // an agent run in the background (`claude -p … &`) reports
+            // while the shell — or another job, a python REPL, an editor —
+            // is in front. The foreground group is the agent's only if it
+            // is a job the shell started AND the reporting process runs in
+            // it (itself or through its parents); otherwise nothing may be
+            // typed into this tab.
+            session.agentProcessGroup = foregroundGroup.flatMap { group in
+                guard ProcessAncestry.isShellJob(foregroundGroup: group, app: getpid()),
+                      let reporter,
+                      ProcessAncestry.lineage(of: reporter, app: getpid(), includesGroup: group)
+                else { return nil }
+                return group
             }
         }
 
