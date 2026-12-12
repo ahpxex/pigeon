@@ -263,10 +263,16 @@ extension WorkspaceLayout {
     /// Repository root containing a path, or nil when not inside a git
     /// repo. Uses SwiftGitX's discovery so submodule/worktree layouts
     /// behave like on the command line.
+    /// The working-tree root of the repository containing `path`.
+    /// `Repository.path` is the .git directory; the sheet's relative
+    /// paths (and its title) are rooted at the working tree. A bare
+    /// repository has no working tree to show, so it's nil like a
+    /// non-repository.
     static func gitRoot(of path: String) -> URL? {
-        guard let repository = try? Repository.open(at: URL(fileURLWithPath: path))
+        guard let repository = try? Repository.open(at: URL(fileURLWithPath: path)),
+              let root = try? repository.workingDirectory
         else { return nil }
-        return URL(fileURLWithPath: repository.path.path)
+        return root.standardizedFileURL
     }
 }
 
