@@ -18,12 +18,8 @@ enum CloseConfirmation {
         alert.addButton(withTitle: confirmTitle)
         alert.addButton(withTitle: "Cancel")
 
-        if let window {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn { onConfirm() }
-            }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            onConfirm()
+        AlertPresenter.present(alert, on: window) { response in
+            if response == .alertFirstButtonReturn { onConfirm() }
         }
     }
 }

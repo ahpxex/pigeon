@@ -54,12 +54,8 @@ extension Ghostty {
             alert.addButton(withTitle: confirmTitle)
             alert.addButton(withTitle: "Cancel")
 
-            if let window {
-                alert.beginSheetModal(for: window) { response in
-                    completion(response == .alertFirstButtonReturn)
-                }
-            } else {
-                completion(alert.runModal() == .alertFirstButtonReturn)
+            AlertPresenter.present(alert, on: window) { response in
+                completion(response == .alertFirstButtonReturn)
             }
         }
 
