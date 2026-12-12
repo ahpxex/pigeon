@@ -221,6 +221,9 @@ struct ReadFileHead: AgentTool {
     /// At most this much of the file is read: 400 lines of anything
     /// reasonable fit, and a multi-GB log must not be loaded whole.
     static let readLimit = 256 * 1024
+    /// What the model is shown, at most: the line limit alone lets one
+    /// minified line carry the whole 256 KB read into the context.
+    static let maxCharacters = 16_000
 
     enum ReadError: Error, CustomStringConvertible {
         case reason(String)
@@ -257,14 +260,21 @@ struct ReadFileHead: AgentTool {
         let truncatedRead = size > data.count
         if truncatedRead, lines.count > 1 { lines.removeLast() }  // cut mid-line
         if text.hasSuffix("\n"), !truncatedRead { lines.removeLast() }
-        let head = lines.prefix(limit).joined(separator: "\n")
-        if lines.count > limit || truncatedRead {
-            let total = truncatedRead
-                ? "\(size) bytes total; showing the first \(min(limit, lines.count)) lines"
-                : "\(lines.count) lines total"
-            return .success(head + "\n… (\(total))")
+        var head = lines.prefix(limit).joined(separator: "\n")
+        var notes: [String] = []
+        if head.count > maxCharacters {
+            head = String(head.prefix(maxCharacters))
+            notes.append("cut at \(maxCharacters) characters")
         }
-        return .success(head)
+        if truncatedRead {
+            notes.append("\(size) bytes total")
+        } else if lines.count > limit || !notes.isEmpty {
+            notes.append("\(lines.count) line\(lines.count == 1 ? "" : "s") total")
+        }
+        if truncatedRead, notes.count == 1 {
+            notes.append("showing the first \(min(limit, lines.count)) lines")
+        }
+        return .success(notes.isEmpty ? head : head + "\n… (\(notes.joined(separator: "; ")))")
     }
 }
 
