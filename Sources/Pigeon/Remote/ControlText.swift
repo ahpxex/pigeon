@@ -240,19 +240,25 @@ enum ControlText {
 
     // MARK: Events
 
+    /// Longest event text shown on an event line (oneLine's default); the
+    /// whole text is in `pigeon show` (and in --json).
+    static let eventTextLimit = 240
+
     static func eventLine(_ event: AgentSessions.Event) -> String {
-        let tab = tab(surfaceID: event.surfaceID)
-        let id = tab.map { "[\(shortID($0))]" } ?? "[closed tab]"
-        let agent = agentName(AgentSessions.shared.sessions[event.surfaceID]?.source)
+        let open = tab(surfaceID: event.surfaceID) != nil
+        let id = event.session.map { "[\($0)\(open ? "" : ", tab closed")]" } ?? "[?]"
+        let agent = agentName(event.source)
         let prefix = "#\(event.seq) \(time(event.at)) \(id) \(agent)"
-        let text = event.text.map { oneLine($0) }
+        let full = event.text.map { oneLine($0, max: .max) }
+        let truncated = (full?.count ?? 0) > eventTextLimit
+        let text = full.map { truncated ? String($0.prefix(eventTextLimit)) + "…" : $0 }
+        let more = open ? event.session.map { " (full: `pigeon show \($0)`)" } ?? "" : ""
         switch event.kind {
         case .started:
             return "\(prefix) started"
         case .working:
-            return "\(prefix) working on: \(text ?? "")"
+            return "\(prefix) working on: \(text ?? "")\(truncated ? more : "")"
         case .finished:
-            let more = tab.map { " (full: `pigeon show \(shortID($0))`)" } ?? ""
             return text.map { "\(prefix) finished: \($0)\(more)" } ?? "\(prefix) finished"
         case .needsInput:
             return "\(prefix) needs input: \(text ?? "")"
@@ -271,7 +277,8 @@ enum ControlText {
         [
             "seq": event.seq,
             "at": iso(event.at),
-            "session": tab(surfaceID: event.surfaceID).map(shortID) ?? NSNull(),
+            "session": event.session ?? NSNull(),
+            "agent": event.source ?? NSNull(),
             "kind": event.kind.rawValue,
             "text": event.text ?? NSNull(),
             "approval_id": event.approvalID ?? NSNull(),

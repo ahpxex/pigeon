@@ -56,6 +56,11 @@ final class AgentSessions {
         let seq: Int
         let at: Date
         let surfaceID: String
+        /// The tab's short id and the agent, captured when the event
+        /// happened: by the time someone reads the event the tab (and its
+        /// session) may be gone.
+        let session: String?
+        let source: String?
         let kind: Kind
         let text: String?
         var approvalID: String?
@@ -75,7 +80,31 @@ final class AgentSessions {
     private var launched: [String: Date] = [:]
     static let launchKeyWindow: TimeInterval = 10 * 60
     private var log: [Event] = []
-    private(set) var lastSeq = 0
+    /// Sequence numbers start at this run's launch time in milliseconds,
+    /// so they keep increasing across restarts: a cursor a client kept
+    /// from an earlier run is always older than every event of this one
+    /// (an in-memory counter restarting at 0 made such a cursor look
+    /// newer than everything, and `events --since` went silent).
+    let runStart = Int(Date().timeIntervalSince1970 * 1000)
+    private(set) lazy var lastSeq = runStart
+
+    /// How a client's cursor relates to what this run still has.
+    enum CursorStatus: Equatable {
+        case current
+        /// Issued by an earlier run; events before this launch are gone.
+        case restarted
+        /// Ahead of anything issued (not from this Pigeon).
+        case unknown
+        /// This many events after the cursor fell out of the log.
+        case dropped(Int)
+    }
+
+    func cursorStatus(_ seq: Int) -> CursorStatus {
+        if seq > lastSeq { return .unknown }
+        if seq < runStart { return .restarted }
+        if let first = log.first, first.seq > seq + 1 { return .dropped(first.seq - seq - 1) }
+        return .current
+    }
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     private init() {}
@@ -189,8 +218,11 @@ final class AgentSessions {
     /// The tab is gone.
     func remove(surfaceID: String) {
         launched.removeValue(forKey: surfaceID)
-        guard let session = sessions.removeValue(forKey: surfaceID) else { return }
+        guard let session = sessions[surfaceID] else { return }
+        // Emitted while the session (and tab) still exist, so the event
+        // records whose it was.
         if session.active { emit(.ended, surfaceID: surfaceID, text: "tab closed") }
+        sessions.removeValue(forKey: surfaceID)
     }
 
     // MARK: Approvals (from PermissionBroker)
@@ -224,7 +256,9 @@ final class AgentSessions {
     }
 
     func events(after seq: Int) -> [Event] {
-        log.filter { $0.seq > seq }
+        // An unknown (future) cursor gets everything rather than nothing.
+        let floor = seq > lastSeq ? Int.min : seq
+        return log.filter { $0.seq > floor }
     }
 
     /// Events after `seq`, waiting up to `timeout` seconds for the first
@@ -253,7 +287,11 @@ final class AgentSessions {
 
     private func makeEvent(_ kind: Event.Kind, surfaceID: String, text: String?) -> Event {
         lastSeq += 1
-        return Event(seq: lastSeq, at: Date(), surfaceID: surfaceID, kind: kind, text: text)
+        return Event(
+            seq: lastSeq, at: Date(), surfaceID: surfaceID,
+            session: ControlText.tab(surfaceID: surfaceID).map(ControlText.shortID),
+            source: sessions[surfaceID]?.source,
+            kind: kind, text: text)
     }
 
     private func emit(_ kind: Event.Kind, surfaceID: String, text: String?) {

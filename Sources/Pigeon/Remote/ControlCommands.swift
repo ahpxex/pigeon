@@ -255,31 +255,62 @@ struct ControlContext {
 
     func events() async -> Response {
         let since: Int
-        let wait: Int
+        let status: AgentSessions.CursorStatus
         if let raw = invocation.flags["since"] {
             guard let value = Int(raw) else { return .fail(400, "--since needs a number") }
             since = value
-            guard let seconds = invocation.int("wait", default: 30, range: 0...600)
-            else { return .fail(400, "--wait needs a number of seconds") }
-            wait = seconds
+            status = store.cursorStatus(value)
         } else {
-            // No cursor yet: the recent backlog, without waiting.
-            since = max(0, store.lastSeq - 20)
-            wait = 0
+            // No cursor yet: the recent backlog.
+            since = max(store.runStart, store.lastSeq - 20)
+            status = .current
         }
-        let events = await store.waitForEvents(after: since, timeout: TimeInterval(wait))
-        let cursor = events.last?.seq ?? max(since, 0)
+        // Waiting is the default with a cursor; without one, only when
+        // asked (`events --wait 30`): the backlog comes back at once if
+        // there is any, otherwise it waits like a cursor would.
+        let defaultWait = invocation.flags["since"] == nil ? 0 : 30
+        guard let wait = invocation.int("wait", default: defaultWait, range: 0...600)
+        else { return .fail(400, "--wait needs a number of seconds") }
+
+        // A stale cursor is answered right away: the note matters more
+        // than waiting for something new.
+        let events = await store.waitForEvents(
+            after: since, timeout: status == .current ? TimeInterval(wait) : 0)
+        let cursor = events.last?.seq ?? (status == .current ? since : store.lastSeq)
+        let note = Self.cursorNote(status)
         if invocation.json {
-            return .ok(ControlText.json([
+            var object: [String: Any] = [
                 "events": events.map(ControlText.eventJSON),
                 "cursor": cursor,
-            ]))
+            ]
+            if let note { object["note"] = note }
+            if case .dropped(let count) = status { object["dropped"] = count }
+            return .ok(ControlText.json(object))
         }
-        var out = events.isEmpty
-            ? "No new events\(wait > 0 ? " in \(wait)s" : "").\n"
+        var out = note.map { "Note: \($0)\n" } ?? ""
+        out += events.isEmpty
+            ? "No new events\(wait > 0 && status == .current ? " in \(wait)s" : "").\n"
             : events.map(ControlText.eventLine).joined(separator: "\n") + "\n"
         out += "cursor: \(cursor)  (next: `pigeon events --since \(cursor) --wait 60`)\n"
         return .ok(out)
+    }
+
+    private static func cursorNote(_ status: AgentSessions.CursorStatus) -> String? {
+        switch status {
+        case .current:
+            return nil
+        case .restarted:
+            return "Pigeon restarted after this cursor was issued; events from before "
+                + "the restart are gone. Showing everything since. "
+                + "Run `pigeon sessions` for the current state."
+        case .unknown:
+            return "This cursor wasn't issued by the running Pigeon; showing everything "
+                + "it has. Run `pigeon sessions` for the current state."
+        case .dropped(let count):
+            return "\(count) event\(count == 1 ? "" : "s") after this cursor were dropped "
+                + "(Pigeon keeps the last \(AgentSessions.maxEvents)). "
+                + "Run `pigeon sessions` for the current state."
+        }
     }
 
     // MARK: Actions

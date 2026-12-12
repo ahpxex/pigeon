@@ -207,6 +207,36 @@ try {
   const quiet = await pigeon("events", "--since", String((await pigeonJSON("events")).cursor), "--wait", "1");
   check("events --wait times out quietly", quiet.out.includes("No new events in 1s"), quiet.out);
 
+  // Cursors this run didn't issue are answered at once, with a note —
+  // a client that kept its cursor across a Pigeon restart must not be
+  // told "no new events" forever.
+  const stale = await pigeonJSON("events", "--since", "5", "--wait", "20");
+  check("a cursor from an earlier run gets everything and a note",
+    stale.note?.includes("restarted") && stale.events.length > 0 && stale.cursor > 5,
+    JSON.stringify(stale).slice(0, 300));
+  const ahead = await pigeonJSON("events", "--since", String(woke.cursor + 1_000_000), "--wait", "20");
+  check("a cursor ahead of this run gets everything and a note",
+    ahead.note?.includes("wasn't issued") && ahead.events.length > 0, JSON.stringify(ahead).slice(0, 300));
+  const tBacklog = Date.now();
+  const backlog = await pigeonJSON("events", "--wait", "5");
+  check("events --wait without --since returns the backlog at once",
+    backlog.events.length > 0 && Date.now() - tBacklog < 3000, String(Date.now() - tBacklog));
+
+  // Event lines stay short; the whole text is in show / --json.
+  const beforeLong = (await pigeonJSON("events")).cursor;
+  const longPrompt = "x".repeat(1000);
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: longPrompt }).output;
+  const longLine = (await pigeon("events", "--since", String(beforeLong), "--wait", "0")).out;
+  check("long event text is cut on the line, saying where the rest is",
+    longLine.includes("x".repeat(240) + "…") && !longLine.includes("x".repeat(241))
+      && longLine.includes(`pigeon show ${shortID}`), longLine.slice(-200));
+  const longJSON = await pigeonJSON("events", "--since", String(beforeLong), "--wait", "0");
+  check("--json keeps the full event text", longJSON.events.some((e: any) => e.text === longPrompt));
+  check("events record their session and agent",
+    longJSON.events.every((e: any) => e.session === shortID && e.agent === "claude-code"),
+    JSON.stringify(longJSON.events.map((e: any) => [e.session, e.agent])));
+  await fire("idle", "claude-code", { hook_event_name: "Stop" }).output;
+
   // --- attention -------------------------------------------------------------
   await fire("attention", "claude-code", {
     hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting",
