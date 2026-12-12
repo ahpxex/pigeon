@@ -8,7 +8,11 @@ import SwiftUI
 /// the terminal via window-width/height in cells on first launch), and
 /// resize increments so window resizing snaps to the character grid.
 struct WindowBridge: NSViewRepresentable {
-    @ObservedObject var tabManager: TabManager
+    /// Not observed: the coordinator subscribes to exactly what it needs
+    /// (the selection, the selected surface). Observing the whole manager
+    /// re-ran updateNSView — and rebuilt those subscriptions — on every
+    /// change to any tab.
+    let tabManager: TabManager
 
     func makeCoordinator() -> Coordinator {
         Coordinator(tabManager: tabManager)
@@ -58,7 +62,8 @@ struct WindowBridge: NSViewRepresentable {
 
         func attach(to window: NSWindow?) {
             guard let window else { return }
-            if self.window !== window {
+            let isNewWindow = self.window !== window
+            if isNewWindow {
                 self.window = window
                 appliedInitialSize = false
                 restoredSavedFrame = false
@@ -76,7 +81,9 @@ struct WindowBridge: NSViewRepresentable {
             }
 
             restoreSavedFrameIfNeeded()
-            observeSelectedSurface()
+            // Selection changes resubscribe through $selectedTabID; a new
+            // window needs the title/increments applied to it afresh.
+            if isNewWindow { observeSelectedSurface() }
             applyInitialSizeIfReady()
         }
 
