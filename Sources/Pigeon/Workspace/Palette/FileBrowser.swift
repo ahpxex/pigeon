@@ -32,49 +32,53 @@ enum PreviewFont {
     /// Chained font at an explicit size (the theme asks for its own
     /// point size; honor it rather than the terminal's).
     static func terminalSized(_ size: CGFloat) -> NSFont {
-        let (families, _) = terminalFontSpec()
-        if let font = chainedFont(families: families, size: size) {
-            return font
-        }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        font(size: size)
     }
 
     static var terminal: NSFont {
-        let (families, size) = terminalFontSpec()
-        if let font = chainedFont(families: families, size: size) {
-            return font
-        }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        font(size: spec.size)
     }
 
     /// Scaled variant for dense UI spots (path captions etc.).
     static var terminalSmall: NSFont {
-        let (families, _) = terminalFontSpec()
-        let size = max(10, terminalFontSize - 2)
-        if let font = chainedFont(families: families, size: size) {
-            return font
-        }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        font(size: max(10, spec.size - 2))
+    }
+
+    /// Fonts are asked for once per rendered row; build each size once
+    /// per config load (the kernel only sees config edits on reload too).
+    private static var fonts: [CGFloat: NSFont] = [:]
+    private static var cache: (generation: Int, spec: Spec)?
+
+    private struct Spec {
+        var families: [String]
+        var size: CGFloat
+    }
+
+    private static var spec: Spec {
+        let generation = Ghostty.App.shared.configGeneration
+        if let cache, cache.generation == generation { return cache.spec }
+        let spec = readSpec()
+        cache = (generation, spec)
+        fonts.removeAll()
+        return spec
+    }
+
+    private static func font(size: CGFloat) -> NSFont {
+        let families = spec.families  // refreshes the cache first
+        if let font = fonts[size] { return font }
+        let font = chainedFont(families: families, size: size)
+            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        fonts[size] = font
+        return font
     }
 
     /// Parse font-family (repeatable, last wins — matching the kernel's
-    /// semantics) and font-size from the effective config file.
-    private static var cachedSpec: (families: [String], size: CGFloat)?
-    private static var cachedSpecDate: Date?
-
-    private static var terminalFontSize: CGFloat {
-        terminalFontSpec().size
-    }
-
-    private static func terminalFontSpec() -> (families: [String], size: CGFloat) {
-        let url = Ghostty.ConfigStore.configFileURL
-        let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-            .contentModificationDate
-        if let cached = cachedSpec, cachedSpecDate == modDate, modDate != nil {
-            return cached
-        }
+    /// semantics) and font-size from the config file. Parsed by hand:
+    /// font-family is a repeatable key config_get can't return.
+    private static func readSpec() -> Spec {
         var families: [String] = []
         var size: CGFloat = KernelSettings.shared.fontSize
+        let url = Ghostty.ConfigStore.configFileURL
         if let text = try? String(contentsOf: url, encoding: .utf8) {
             for rawLine in text.components(separatedBy: "\n") {
                 let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -95,10 +99,7 @@ enum PreviewFont {
                 }
             }
         }
-        let spec = (families: families, size: size)
-        cachedSpec = spec
-        cachedSpecDate = modDate
-        return spec
+        return Spec(families: families, size: size)
     }
 }
 

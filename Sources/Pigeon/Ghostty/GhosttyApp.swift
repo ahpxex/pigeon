@@ -33,7 +33,12 @@ extension Ghostty {
         @Published private(set) var readiness: Readiness = .loading
 
         private(set) var app: ghostty_app_t?
-        private(set) var config: ghostty_config_t?
+        private(set) var config: ghostty_config_t? {
+            didSet { configGeneration &+= 1 }
+        }
+        /// Bumped whenever a config is loaded (launch, every reload), so
+        /// values derived from the config file can be cached per load.
+        private(set) var configGeneration = 0
 
         private init() {
             guard Ghostty.initialized else {
