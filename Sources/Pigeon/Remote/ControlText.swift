@@ -51,12 +51,25 @@ enum ControlText {
         return ActivityHooks.Source(rawValue: source)?.displayName ?? source
     }
 
+    /// A tab's directory comes from OSC 7, which any program in the
+    /// terminal can send: shown on one line with controls made visible.
     static func displayPath(_ path: String?) -> String {
         guard let path else { return "?" }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
+        let short: String
+        if path == home {
+            short = "~"
+        } else if path.hasPrefix(home + "/") {
+            short = "~" + path.dropFirst(home.count)
+        } else {
+            short = path
+        }
+        return PermissionBroker.oneLine(short)
+    }
+
+    /// Titles come from OSC 0/2 or the title model: one line, visible.
+    static func title(_ tab: TerminalTab) -> String {
+        PermissionBroker.oneLine(tab.displayTitle)
     }
 
     private static func state(_ tab: TerminalTab) -> AgentSessions.State? {
@@ -71,8 +84,12 @@ enum ControlText {
 
     static func time(_ date: Date) -> String { timeFormatter.string(from: date) }
 
+    /// Hook text (prompts, replies, notifications) on one line, shortened,
+    /// with control characters made visible: this output is read by
+    /// people in terminals and by other agents, and neither should see
+    /// live escape sequences or fake line structure.
     static func oneLine(_ text: String, max: Int = 240) -> String {
-        let flat = text.split(whereSeparator: \.isNewline)
+        let flat = PermissionBroker.visible(text).split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -101,7 +118,7 @@ enum ControlText {
             parts.append(label)
         }
         parts.append(displayPath(tab.surfaceView.pwd))
-        return parts.joined(separator: " — ") + "\n  tab: \(tab.displayTitle)"
+        return parts.joined(separator: " — ") + "\n  tab: \(title(tab))"
     }
 
     static func sessionSummary(_ tab: TerminalTab) -> String {
@@ -139,7 +156,7 @@ enum ControlText {
     }
 
     static func tabLine(_ tab: TerminalTab) -> String {
-        "  [\(shortID(tab))] \(tab.displayTitle) — \(displayPath(tab.surfaceView.pwd))"
+        "  [\(shortID(tab))] \(title(tab)) — \(displayPath(tab.surfaceView.pwd))"
     }
 
     static func sessionJSON(_ tab: TerminalTab) -> [String: Any] {
@@ -169,10 +186,10 @@ enum ControlText {
     static func exchangeText(_ exchange: AgentSessions.Exchange, agent: String) -> String {
         var out = ""
         if let prompt = exchange.prompt {
-            out += "\n── \(time(exchange.startedAt)) user ──\n\(prompt)\n"
+            out += "\n── \(time(exchange.startedAt)) user ──\n\(PermissionBroker.visible(prompt))\n"
         }
         if let reply = exchange.reply {
-            out += "\n── \(time(exchange.finishedAt ?? exchange.startedAt)) \(agent) ──\n\(reply)\n"
+            out += "\n── \(time(exchange.finishedAt ?? exchange.startedAt)) \(agent) ──\n\(PermissionBroker.visible(reply))\n"
         } else if exchange.finishedAt == nil {
             out += "\n── \(agent) is still working on this ──\n"
         } else {
