@@ -47,7 +47,10 @@ extension Ghostty {
                 confirmTitle = "Allow"
             }
 
-            alert.accessoryView = previewView(for: contents)
+            let shown = visibleControls(contents)
+            alert.informativeText += "\n\n\(contents.count) characters, shown in full below "
+                + "(scroll to the end). Control characters are shown as symbols (␛ is Escape)."
+            alert.accessoryView = previewView(for: shown)
             alert.addButton(withTitle: confirmTitle)
             alert.addButton(withTitle: "Cancel")
 
@@ -60,28 +63,59 @@ extension Ghostty {
             }
         }
 
-        /// A read-only scrollable preview of the affected text so the user
-        /// can judge what they're approving. Long content is truncated —
-        /// this is a preview, not an editor.
-        private static func previewView(for contents: String) -> NSView {
-            let maxPreview = 1_000
-            var preview = contents
-            if preview.count > maxPreview {
-                preview = String(preview.prefix(maxPreview)) + "\n…"
+        /// The whole text, never cut: what is approved is what gets pasted
+        /// or written, and a dangerous tail must not hide past a cutoff.
+        /// The controls that triggered the warning are made visible —
+        /// shown raw they'd be invisible (or reflow the preview) — as
+        /// Control Pictures (␛ ␍ ␈ …); C1, DEL and invisible format
+        /// characters (bidi overrides, zero-width) as \u{XXXX}.
+        static func visibleControls(_ text: String) -> String {
+            var out = ""
+            out.unicodeScalars.reserveCapacity(text.unicodeScalars.count)
+            for scalar in text.unicodeScalars {
+                let value = scalar.value
+                if scalar == "\n" || scalar == "\t" {
+                    out.unicodeScalars.append(scalar)
+                } else if value < 0x20 {
+                    out.unicodeScalars.append(Unicode.Scalar(0x2400 + value)!)
+                } else if value == 0x7F {
+                    out.unicodeScalars.append("␡")
+                } else if (0x80...0x9F).contains(value)
+                            || scalar.properties.generalCategory == .format
+                            || scalar.properties.generalCategory == .lineSeparator
+                            || scalar.properties.generalCategory == .paragraphSeparator {
+                    out += String(format: "\\u{%04X}", value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
             }
+            return out
+        }
 
-            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
-            textView.string = preview
-            textView.isEditable = false
-            textView.font = .monospacedSystemFont(
-                ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            textView.textContainerInset = NSSize(width: 4, height: 4)
-
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
-            scroll.documentView = textView
+        /// A read-only, scrollable, wrapping view of the text.
+        private static func previewView(for text: String) -> NSView {
+            let size = NSSize(width: 460, height: 180)
+            let scroll = NSScrollView(frame: NSRect(origin: .zero, size: size))
             scroll.hasVerticalScroller = true
             scroll.borderType = .bezelBorder
             scroll.drawsBackground = true
+
+            let textView = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+            textView.minSize = NSSize(width: 0, height: scroll.contentSize.height)
+            textView.maxSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            textView.isVerticallyResizable = true
+            textView.isHorizontallyResizable = false
+            textView.autoresizingMask = [.width]
+            textView.textContainer?.widthTracksTextView = true
+            textView.isEditable = false
+            textView.isSelectable = true
+            textView.font = .monospacedSystemFont(
+                ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            textView.textContainerInset = NSSize(width: 4, height: 4)
+            textView.string = text
+
+            scroll.documentView = textView
             return scroll
         }
     }
