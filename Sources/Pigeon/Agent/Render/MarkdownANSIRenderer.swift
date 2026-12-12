@@ -16,7 +16,8 @@ import Foundation
 ///   *italic*     SGR 3
 ///   `code`       cyan, both inline and fenced blocks
 ///   ~~strike~~   SGR 9
-///   [t](url)     OSC 8 hyperlink, underlined
+///   [t](url)     OSC 8 hyperlink, underlined (http/https/mailto only;
+///                other targets print as "t (url)")
 ///   - bullet     • (dimmed marker)
 ///   > quote      dimmed ▌ bar prefix
 ///   ---          dimmed ─ rule
@@ -178,16 +179,21 @@ final class MarkdownANSIRenderer {
                 }
             }
 
-            // Link: [text](url) → OSC 8 hyperlink.
+            // Link: [text](url) → OSC 8 hyperlink, for web and mail
+            // targets only; anything else shows its target as text.
             if c == "[" {
                 if let closeBracket = find(chars, "]", from: i + 1),
                    closeBracket + 1 < chars.count, chars[closeBracket + 1] == "(",
                    let closeParen = find(chars, ")", from: closeBracket + 2) {
                     let label = String(chars[(i + 1)..<closeBracket])
                     let url = String(chars[(closeBracket + 2)..<closeParen])
-                    out += "\u{1B}]8;;\(url)\u{1B}\\"
-                        + SGR.underline + renderInline(label) + SGR.underlineOff
-                        + "\u{1B}]8;;\u{1B}\\"
+                    if let target = TerminalSafeText.linkTarget(url) {
+                        out += "\u{1B}]8;;\(target)\u{1B}\\"
+                            + SGR.underline + renderInline(label) + SGR.underlineOff
+                            + "\u{1B}]8;;\u{1B}\\"
+                    } else {
+                        out += renderInline(label) + " (" + url + ")"
+                    }
                     i = closeParen + 1
                     continue
                 }

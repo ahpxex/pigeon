@@ -248,15 +248,15 @@ final class AgentServer {
             switch event {
             case .textDelta(let piece):
                 answerText += piece
-                sendChunk(connection, renderer.feed(piece))
+                sendChunk(connection, renderer.feed(TerminalSafeText.text(piece)))
             case .toolStart(let name, let summary):
                 flushRenderer()
                 // Dim line so tool activity reads as machinery, not answer.
-                sendChunk(connection, "\u{1B}[2m⏺ \(name): \(summary)\u{1B}[0m\n")
+                sendChunk(connection, "\u{1B}[2m⏺ \(TerminalSafeText.line(name)): \(TerminalSafeText.line(summary))\u{1B}[0m\n")
             case .toolEnd(_, let ok, let summary):
                 if !ok {
                     flushRenderer()
-                    sendChunk(connection, "\u{1B}[2m✗ \(summary)\u{1B}[0m\n")
+                    sendChunk(connection, "\u{1B}[2m✗ \(TerminalSafeText.line(summary))\u{1B}[0m\n")
                 }
             case .finished(let reason, let message):
                 // flushRenderer line-terminates everything sent so far;
@@ -274,7 +274,7 @@ final class AgentServer {
                 case .aborted:
                     sendChunk(connection, "\u{1B}[2m(aborted)\u{1B}[0m\n")
                 case .error:
-                    sendChunk(connection, "\u{1B}[31mpigeon: \(message ?? "error")\u{1B}[0m\n")
+                    sendChunk(connection, "\u{1B}[31mpigeon: \(TerminalSafeText.line(message ?? "error"))\u{1B}[0m\n")
                 }
             }
         }
@@ -293,8 +293,8 @@ final class AgentServer {
     ) async -> Bool {
         await flush()
         let id = UUID().uuidString
-        sendChunk(connection, "\u{1B}[2m→ \(scrubbed(command))\u{1B}[0m\n")
-        sendChunk(connection, "\u{01}PIGEON_CONFIRM\u{01}\(id)\u{01}\(scrubbed(message))\n")
+        sendChunk(connection, "\u{1B}[2m→ \(TerminalSafeText.line(command))\u{1B}[0m\n")
+        sendChunk(connection, "\u{01}PIGEON_CONFIRM\u{01}\(id)\u{01}\(TerminalSafeText.line(message))\n")
         return await withTaskCancellationHandler {
             await ConfirmationBroker.shared.wait(id: id, timeout: 120)
         } onCancel: {
@@ -302,15 +302,6 @@ final class AgentServer {
                 ConfirmationBroker.shared.resolve(id: id, allow: false)
             }
         }
-    }
-
-    /// Model- and argv-derived text goes into one-line frames; scrub
-    /// control characters so nothing breaks the framing.
-    private func scrubbed(_ text: String) -> String {
-        String(text.map { char -> Character in
-            guard let scalar = char.unicodeScalars.first, scalar.value < 32 else { return char }
-            return " "
-        })
     }
 
     /// Bearer token (constant-time compared) + exact loopback Host +
