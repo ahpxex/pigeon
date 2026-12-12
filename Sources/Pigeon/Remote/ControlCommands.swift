@@ -29,38 +29,81 @@ enum ControlCommands {
         }
     }
 
-    /// Flags that take a value; everything else starting with -- is a
-    /// switch. "--" ends flag parsing (so a message may start with "--").
+    /// Flags that take a value, and switches. Anything else starting with
+    /// -- is an error, not silently ignored.
     private static let valueFlags: Set<String> = ["since", "wait", "last", "lines"]
+    private static let switchFlags: Set<String> = ["json", "all", "help"]
 
-    static func parse(_ argv: [String]) -> Invocation {
+    /// Commands that end in free text, and the word (counting the command
+    /// as word 0) where it starts: `send <session> <message…>`, `deny <id>
+    /// [reason…]`. From there on every argument is text, taken as given —
+    /// a message mentioning `--force` must reach the agent unchanged.
+    private static let freeTextStart: [String: Int] = ["send": 2, "deny": 2]
+
+    struct ParseError: Error {
+        var message: String
+    }
+
+    /// "--" ends flag parsing anywhere (so a session id or message may
+    /// start with "--").
+    static func parse(_ argv: [String]) throws(ParseError) -> Invocation {
         var invocation = Invocation()
         var index = 0
         var flagsDone = false
         while index < argv.count {
             let arg = argv[index]
+            index += 1
+            if let command = invocation.words.first?.lowercased(),
+               let start = freeTextStart[command], invocation.words.count >= start {
+                var text = argv[(index - 1)...]
+                if !flagsDone, text.first == "--" { text = text.dropFirst() }
+                invocation.words.append(contentsOf: text)
+                break
+            }
             if !flagsDone, arg == "--" {
                 flagsDone = true
-            } else if !flagsDone, arg.hasPrefix("--"), arg.count > 2 {
-                let name = String(arg.dropFirst(2))
-                if let eq = name.firstIndex(of: "=") {
-                    invocation.flags[String(name[..<eq])] = String(name[name.index(after: eq)...])
-                } else if valueFlags.contains(name), index + 1 < argv.count {
-                    invocation.flags[name] = argv[index + 1]
+                continue
+            }
+            guard !flagsDone, arg.hasPrefix("--"), arg.count > 2 else {
+                invocation.words.append(arg)
+                continue
+            }
+            let body = String(arg.dropFirst(2))
+            let name: String
+            let value: String?
+            if let eq = body.firstIndex(of: "=") {
+                name = String(body[..<eq])
+                value = String(body[body.index(after: eq)...])
+            } else {
+                name = body
+                value = nil
+            }
+            if valueFlags.contains(name) {
+                if let value {
+                    invocation.flags[name] = value
+                } else if index < argv.count {
+                    invocation.flags[name] = argv[index]
                     index += 1
                 } else {
-                    invocation.flags[name] = ""
+                    throw ParseError(message: "--\(name) needs a value")
                 }
+            } else if switchFlags.contains(name), value == nil {
+                invocation.flags[name] = ""
             } else {
-                invocation.words.append(arg)
+                throw ParseError(message: "unknown option '\(arg)'. Run `pigeon help`; "
+                    + "put `--` before text that starts with --.")
             }
-            index += 1
         }
         return invocation
     }
 
     static func run(argv: [String], cwd: String?, caller: ProcessAncestry.Origin) async -> Response {
-        var invocation = parse(argv)
+        var invocation: Invocation
+        do {
+            invocation = try parse(argv)
+        } catch {
+            return .fail(400, error.message)
+        }
         guard !invocation.words.isEmpty else { return .ok(ControlText.help) }
         let command = invocation.words.removeFirst().lowercased()
         let context = ControlContext(
