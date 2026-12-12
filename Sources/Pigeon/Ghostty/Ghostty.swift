@@ -32,6 +32,13 @@ enum Ghostty {
         }
     }
 
+    /// Which tabs a close_tab keybinding asks to close, relative to the
+    /// tab whose surface fired it (close_tab, close_tab:other,
+    /// close_tab:right).
+    enum CloseTabScope: String {
+        case this, others, right
+    }
+
     /// Translate AppKit modifier flags to the libghostty mods bitmask.
     static func mods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
         var mods: UInt32 = GHOSTTY_MODS_NONE.rawValue

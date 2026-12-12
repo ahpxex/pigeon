@@ -284,6 +284,30 @@ final class TabManager: ObservableObject {
         }
     }
 
+    /// Close several tabs together (close_tab:other / :right), asking
+    /// once when any of them still has a running process.
+    func close(_ targets: [TerminalTab]) {
+        guard !targets.isEmpty else { return }
+        let running = targets.filter { $0.surfaceView.needsConfirmQuit }.count
+        let closeAll = { [weak self] in
+            guard let self else { return }
+            for tab in targets { self.forceClose(tab) }
+        }
+        guard running > 0 else {
+            closeAll()
+            return
+        }
+        let count = targets.count
+        CloseConfirmation.present(
+            on: targets.first?.surfaceView.window,
+            message: "Close \(count) \(count == 1 ? "Tab" : "Tabs")?",
+            detail: running == 1
+                ? "One of them still has a running process. Closing will kill it."
+                : "\(running) of them still have running processes. Closing will kill them.",
+            confirmTitle: count == 1 ? "Close Tab" : "Close Tabs",
+            onConfirm: closeAll)
+    }
+
     private func forceClose(_ tab: TerminalTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         let window = tab.surfaceView.window
@@ -455,7 +479,20 @@ final class TabManager: ObservableObject {
         // Process-exit closes come flagged confirm=false; user closes
         // (cmd+W) come flagged true and prompt when a process is running.
         let confirm = notification.userInfo?["confirm"] as? Bool ?? true
-        close(tab, confirmIfNeeded: confirm)
+        let scope = (notification.userInfo?["scope"] as? String)
+            .flatMap(Ghostty.CloseTabScope.init(rawValue:)) ?? .this
+        switch scope {
+        case .this:
+            close(tab, confirmIfNeeded: confirm)
+        case .others:
+            close(tabs.filter { $0.id != tab.id })
+        case .right:
+            // The sidebar is the tab bar: "right" is everything after this
+            // tab in the order it shows them.
+            let ordered = visualOrderedTabs
+            guard let index = ordered.firstIndex(where: { $0.id == tab.id }) else { return }
+            close(Array(ordered[(index + 1)...]))
+        }
     }
 
     @objc private func handleGotoTab(_ notification: Notification) {

@@ -376,12 +376,19 @@ extension Ghostty {
                 guard target.tag == GHOSTTY_TARGET_SURFACE,
                       let view = surfaceView(of: target.target.surface)
                 else { return false }
+                let scope: CloseTabScope
+                switch action.action.close_tab_mode {
+                case GHOSTTY_ACTION_CLOSE_TAB_MODE_OTHER: scope = .others
+                case GHOSTTY_ACTION_CLOSE_TAB_MODE_RIGHT: scope = .right
+                default: scope = .this
+                }
                 DispatchQueue.main.async {
-                    // User-initiated (cmd+W): confirm if a process is running.
+                    // User-initiated (cmd+W, close_tab:other/right):
+                    // confirm if a process is running.
                     NotificationCenter.default.post(
                         name: .pigeonCloseTab,
                         object: view,
-                        userInfo: ["confirm": true])
+                        userInfo: ["confirm": true, "scope": scope.rawValue])
                 }
                 return true
 
