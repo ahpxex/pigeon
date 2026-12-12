@@ -236,36 +236,44 @@ enum AgentClient {
     /// The agent server auth red lines (/ask, /confirm and the hook
     /// endpoints), asserted on every run.
     static func securityPreflight(port: Int, token: String) async -> [String] {
-        func probe(headers: [String], body: String, path: String = "/ask") -> String {
+        func probe(headers: [String], body: String, path: String = "/ask", length: String? = nil) -> String {
             var lines = ["POST \(path) HTTP/1.1"] + headers
-            lines.append("Content-Length: \(body.utf8.count)")
+            lines.append("Content-Length: \(length ?? String(body.utf8.count))")
             lines.append("Connection: close")
             return lines.joined(separator: "\r\n") + "\r\n\r\n" + body
         }
         let host = "Host: 127.0.0.1:\(port)"
         let auth = "Authorization: Bearer \(token)"
         let wrongAuth = "Authorization: Bearer " + String(repeating: "0", count: 64)
-        let probes: [(String, String)] = [
-            ("no token", probe(headers: [host], body: "ping")),
-            ("wrong token", probe(headers: [host, wrongAuth], body: "ping")),
-            ("browser origin", probe(headers: [host, auth, "Origin: https://evil.example"], body: "ping")),
-            ("dns-rebinding host", probe(headers: ["Host: pigeon.evil.example:80", auth], body: "ping")),
-            ("unauthenticated /confirm", probe(
-                headers: [host], body: #"{"id":"x","allow":true}"#, path: "/confirm")),
-            ("unauthenticated /activity", probe(
-                headers: [host], body: #"{"event":"idle"}"#, path: "/activity")),
-            ("unauthenticated /permission", probe(
-                headers: [host], body: #"{"tool_name":"Bash"}"#, path: "/permission")),
-            ("browser origin /permission", probe(
+        // (name, port, raw request, expected status)
+        let probes: [(String, Int, String, Int)] = [
+            ("no token", port, probe(headers: [host], body: "ping"), 403),
+            ("wrong token", port, probe(headers: [host, wrongAuth], body: "ping"), 403),
+            ("browser origin", port, probe(headers: [host, auth, "Origin: https://evil.example"], body: "ping"), 403),
+            ("dns-rebinding host", port, probe(headers: ["Host: pigeon.evil.example:80", auth], body: "ping"), 403),
+            ("unauthenticated /confirm", port, probe(
+                headers: [host], body: #"{"id":"x","allow":true}"#, path: "/confirm"), 403),
+            ("unauthenticated /activity", port, probe(
+                headers: [host], body: #"{"event":"idle"}"#, path: "/activity"), 403),
+            ("unauthenticated /permission", port, probe(
+                headers: [host], body: #"{"tool_name":"Bash"}"#, path: "/permission"), 403),
+            ("browser origin /permission", port, probe(
                 headers: [host, auth, "Origin: https://evil.example"],
-                body: #"{"tool_name":"Bash"}"#, path: "/permission")),
+                body: #"{"tool_name":"Bash"}"#, path: "/permission"), 403),
+            // Framing: rejected before auth, and the server stays up.
+            ("negative Content-Length", port, probe(headers: [host, auth], body: "", length: "-5"), 400),
+            ("duplicate Host", port, probe(headers: [host, "Host: evil.example", auth], body: "ping"), 400),
+            ("oversized head", port, probe(
+                headers: [host, auth, "X-Pad: " + String(repeating: "a", count: 20_000)], body: "ping"), 431),
+            ("chunked request body", port, probe(
+                headers: [host, auth, "Transfer-Encoding: chunked"], body: "0\r\n\r\n"), 501),
         ]
         var failures: [String] = []
-        for (name, request) in probes {
+        for (name, target, request, expected) in probes {
             do {
-                let status = try await rawStatus(port: port, request: request)
-                if status != 403 {
-                    failures.append("\(name): expected 403, got \(status)")
+                let status = try await rawStatus(port: target, request: request)
+                if status != expected {
+                    failures.append("\(name): expected \(expected), got \(status)")
                 }
             } catch {
                 failures.append("\(name): request error \(error.localizedDescription)")

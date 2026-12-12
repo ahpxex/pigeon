@@ -90,7 +90,9 @@ final class MockHTTPServer {
         for line in lines.dropFirst() {
             let kv = line.split(separator: ":", maxSplits: 1)
             if kv.count == 2, kv[0].lowercased() == "content-length" {
-                contentLength = Int(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0
+                // Only the app under test talks to the mocks, but a
+                // negative length would trap in subdata below.
+                contentLength = max(0, Int(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0)
             }
         }
         let bodyStart = headerEnd.upperBound

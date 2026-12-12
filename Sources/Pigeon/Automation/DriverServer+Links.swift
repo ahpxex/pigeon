@@ -20,16 +20,16 @@ import Foundation
 ///   POST /links/menu/cancel -> dismiss it
 extension DriverServer {
     @MainActor
-    func handleLinksRoute(_ request: HTTPRequest, manager: TabManager) -> HTTPResponse? {
+    func handleLinksRoute(_ request: LocalHTTP.Request, manager: TabManager) -> LocalHTTP.Response? {
         switch (request.method, request.path) {
         case ("POST", "/links/resolve"):
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
                   let text = json["text"] as? String
-            else { return HTTPResponse(status: 400, error: "need {text, id?}") }
+            else { return LocalHTTP.Response(status: 400, error: "need {text, id?}") }
             let tab = (json["id"] as? String).flatMap { id in
                 TabManager.all.flatMap(\.tabs).first { $0.id.uuidString == id }
             } ?? manager.selectedTab
-            guard let tab else { return HTTPResponse(status: 404, error: "tab not found") }
+            guard let tab else { return LocalHTTP.Response(status: 404, error: "tab not found") }
 
             let cwd = tab.surfaceView.pwd
             let link: TerminalLink?
@@ -55,32 +55,32 @@ extension DriverServer {
                 result["target"] = path
             }
             result["menu"] = link.flatMap(TerminalLinkMenu.makeMenu).map(Self.describe) ?? []
-            return HTTPResponse(json: result)
+            return LocalHTTP.Response(json: result)
 
         case ("POST", "/input/click"):
             guard let tab = manager.selectedTab else {
-                return HTTPResponse(status: 404, error: "no selected tab")
+                return LocalHTTP.Response(status: 404, error: "no selected tab")
             }
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
                   let x = json["x"] as? Double, let y = json["y"] as? Double
-            else { return HTTPResponse(status: 400, error: "need {x, y, cmd?}") }
+            else { return LocalHTTP.Response(status: 400, error: "need {x, y, cmd?}") }
             let modifiers: NSEvent.ModifierFlags = json["cmd"] as? Bool == true ? .command : []
             tab.surfaceView.click(at: CGPoint(x: x, y: y), modifiers: modifiers)
-            return HTTPResponse(json: ["ok": true])
+            return LocalHTTP.Response(json: ["ok": true])
 
         case ("GET", "/links/token"):
             guard let tab = manager.selectedTab else {
-                return HTTPResponse(status: 404, error: "no selected tab")
+                return LocalHTTP.Response(status: 404, error: "no selected tab")
             }
-            return HTTPResponse(json: ["tokens": tab.surfaceView.tokensUnderPointer()])
+            return LocalHTTP.Response(json: ["tokens": tab.surfaceView.tokensUnderPointer()])
 
         case ("GET", "/links/menu"):
             let menu = TerminalLinkMenu.openMenu
-            return HTTPResponse(json: ["open": menu != nil, "menu": menu.map(Self.describe) ?? []])
+            return LocalHTTP.Response(json: ["open": menu != nil, "menu": menu.map(Self.describe) ?? []])
 
         case ("POST", "/links/menu/cancel"):
             TerminalLinkMenu.openMenu?.cancelTracking()
-            return HTTPResponse(json: ["ok": true])
+            return LocalHTTP.Response(json: ["ok": true])
 
         default:
             return nil

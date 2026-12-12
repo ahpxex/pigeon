@@ -22,7 +22,7 @@ import Network
 ///     connection (the host killed the hook) withdraws the request.
 extension AgentServer {
     /// Handle the hook endpoints; false for any other path.
-    func handleHookRequest(_ request: ParsedRequest, connection: NWConnection) -> Bool {
+    func handleHookRequest(_ request: LocalHTTP.Request, connection: NWConnection) -> Bool {
         switch request.path {
         case "/activity":
             handleActivity(request, connection: connection)
@@ -34,28 +34,25 @@ extension AgentServer {
         return true
     }
 
-    private func handleActivity(_ request: ParsedRequest, connection: NWConnection) {
+    private func handleActivity(_ request: LocalHTTP.Request, connection: NWConnection) {
         guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
               let report = HookReport(json: json),
               let surfaceID = request.headers["x-pigeon-surface"], !surfaceID.isEmpty
         else {
-            send(connection, raw: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 400)
             return
         }
         Task { @MainActor in
             let accepted = TabActivityMonitor.shared.handle(report, surfaceID: surfaceID)
-            let status = accepted ? "200 OK" : "404 Not Found"
-            self.send(
-                connection,
-                raw: "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            self.respond(connection, status: accepted ? 200 : 404)
         }
     }
 
-    private func handlePermission(_ request: ParsedRequest, connection: NWConnection) {
+    private func handlePermission(_ request: LocalHTTP.Request, connection: NWConnection) {
         guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
               let surfaceID = request.headers["x-pigeon-surface"], !surfaceID.isEmpty
         else {
-            send(connection, raw: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 400)
             return
         }
         Task { @MainActor in
@@ -87,17 +84,11 @@ extension AgentServer {
     }
 
     private func respond(_ connection: NWConnection, decision: PermissionBroker.Decision) {
-        var body = Data()
-        if let output = Self.hookOutput(for: decision) {
-            body = (try? JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])) ?? Data()
-        }
-        var response = Data((
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n").utf8)
-        response.append(body)
-        connection.send(content: response, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        // No decision = an empty body, which the hosts read as "ask the
+        // user yourself".
+        let response = Self.hookOutput(for: decision).map { LocalHTTP.Response(json: $0) }
+            ?? LocalHTTP.Response(status: 200, contentType: "application/json")
+        LocalHTTP.send(response, on: connection)
     }
 
     /// The PermissionRequest hook output both hosts understand.

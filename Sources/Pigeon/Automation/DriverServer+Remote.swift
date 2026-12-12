@@ -11,7 +11,7 @@ import Foundation
 ///                            answer a held approval as the banner would
 extension DriverServer {
     @MainActor
-    func handleRemoteRoute(_ request: HTTPRequest) -> HTTPResponse? {
+    func handleRemoteRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
         switch (request.method, request.path) {
         case ("GET", "/remote/state"):
             let remote = RemoteControl.shared
@@ -34,7 +34,7 @@ extension DriverServer {
                         tab.surfaceView.foregroundProcessGroup.map(Int.init) as Any,
                 ]
             }
-            return HTTPResponse(json: [
+            return LocalHTTP.Response(json: [
                 "enabled": remote.isEnabled,
                 "socket": remote.socketURL.path,
                 "cli": remote.cliPath,
@@ -49,9 +49,9 @@ extension DriverServer {
         case ("POST", "/remote/enable"):
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
                   let enabled = json["enabled"] as? Bool
-            else { return HTTPResponse(status: 400, error: "body must be {\"enabled\": bool}") }
+            else { return LocalHTTP.Response(status: 400, error: "body must be {\"enabled\": bool}") }
             RemoteControl.shared.setEnabled(enabled)
-            return HTTPResponse(json: [
+            return LocalHTTP.Response(json: [
                 "enabled": RemoteControl.shared.isEnabled,
                 "lastError": RemoteControl.shared.lastError as Any,
             ])
@@ -60,18 +60,18 @@ extension DriverServer {
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
                   let id = json["id"] as? String,
                   let raw = json["decision"] as? String
-            else { return HTTPResponse(status: 400, error: "need {id, decision}") }
+            else { return LocalHTTP.Response(status: 400, error: "need {id, decision}") }
             let decision: PermissionBroker.Decision
             switch raw {
             case "allow": decision = .allow
             case "deny": decision = .deny(reason: json["reason"] as? String)
             case "release": decision = .release
-            default: return HTTPResponse(status: 400, error: "decision: allow|deny|release")
+            default: return LocalHTTP.Response(status: 400, error: "decision: allow|deny|release")
             }
             let resolved = PermissionBroker.shared.resolve(id: id, decision: decision, by: .pigeon)
             return resolved
-                ? HTTPResponse(json: ["ok": true])
-                : HTTPResponse(status: 404, error: "no pending approval \(id)")
+                ? LocalHTTP.Response(json: ["ok": true])
+                : LocalHTTP.Response(status: 404, error: "no pending approval \(id)")
 
         default:
             return nil

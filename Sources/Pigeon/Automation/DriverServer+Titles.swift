@@ -15,7 +15,7 @@ import Foundation
 ///   POST /agent/systemone/clear -> drop the override
 extension DriverServer {
     @MainActor
-    func handleTitlesRoute(_ request: HTTPRequest) -> HTTPResponse? {
+    func handleTitlesRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
         switch (request.method, request.path) {
         case ("GET", "/titles/state"):
             let tabs = TabManager.all.flatMap(\.tabs).map { tab -> [String: Any] in
@@ -24,11 +24,11 @@ extension DriverServer {
                 json["surface"] = tab.surfaceView.agentSurfaceID
                 return json
             }
-            return HTTPResponse(json: ["tabs": tabs])
+            return LocalHTTP.Response(json: ["tabs": tabs])
 
         case ("GET", "/agent/systemone"):
             let settings = SystemOneSettings.shared
-            return HTTPResponse(json: [
+            return LocalHTTP.Response(json: [
                 "configured": settings.activeConfig != nil,
                 "model": settings.activeConfig?.model as Any,
                 "overridden": settings.testOverride != nil,
@@ -36,25 +36,25 @@ extension DriverServer {
 
         case ("POST", "/agent/systemone"):
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]
-            else { return HTTPResponse(status: 400, error: "body must be JSON") }
+            else { return LocalHTTP.Response(status: 400, error: "body must be JSON") }
             if json["enabled"] as? Bool == false {
                 SystemOneSettings.shared.testOverride = .disabled
-                return HTTPResponse(json: ["ok": true])
+                return LocalHTTP.Response(json: ["ok": true])
             }
             guard let baseURL = json["baseURL"] as? String,
                   let model = json["model"] as? String,
                   let apiKey = json["apiKey"] as? String
             else {
-                return HTTPResponse(
+                return LocalHTTP.Response(
                     status: 400, error: "need {baseURL, model, apiKey} or {enabled: false}")
             }
             SystemOneSettings.shared.testOverride = .config(
                 .init(baseURL: baseURL, model: model, apiKey: apiKey))
-            return HTTPResponse(json: ["ok": true])
+            return LocalHTTP.Response(json: ["ok": true])
 
         case ("POST", "/agent/systemone/clear"):
             SystemOneSettings.shared.testOverride = nil
-            return HTTPResponse(json: ["ok": true])
+            return LocalHTTP.Response(json: ["ok": true])
 
         default:
             return nil
@@ -64,23 +64,23 @@ extension DriverServer {
     /// Routes that must await network work. Returns nil for every other
     /// route so the synchronous handler takes it.
     @MainActor
-    func handleAsyncOnMain(_ request: HTTPRequest) async -> HTTPResponse? {
+    func handleAsyncOnMain(_ request: LocalHTTP.Request) async -> LocalHTTP.Response? {
         guard request.method == "POST", request.path == "/titles/judge" else { return nil }
         guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
               let currentTitle = json["currentTitle"] as? String,
               let newRequests = json["newRequests"] as? [String], !newRequests.isEmpty
         else {
-            return HTTPResponse(
+            return LocalHTTP.Response(
                 status: 400, error: "need {currentTitle, earlierRequests?, newRequests}")
         }
         guard let config = SystemOneSettings.shared.activeConfig else {
-            return HTTPResponse(status: 409, error: "decision model not configured")
+            return LocalHTTP.Response(status: 409, error: "decision model not configured")
         }
         let decision = await TitleChangeJudge.judge(
             config: config,
             currentTitle: currentTitle,
             earlierRequests: json["earlierRequests"] as? [String] ?? [],
             newRequests: newRequests)
-        return HTTPResponse(json: decision.json)
+        return LocalHTTP.Response(json: decision.json)
     }
 }

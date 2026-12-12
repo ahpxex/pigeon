@@ -73,7 +73,11 @@ final class AgentServer {
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }
             connection.start(queue: self.queue)
-            self.receive(connection, buffer: Data())
+            LocalHTTP.receiveRequest(
+                on: connection, maxBodyBytes: Self.maxBodyBytes, queue: self.queue
+            ) { [weak self] request in
+                self?.handle(request, connection: connection)
+            }
         }
         // Wait for the bind to actually complete: boundPort is read (and
         // handed to the first surface's environment) immediately after
@@ -98,77 +102,14 @@ final class AgentServer {
         Ghostty.logger.info("agent server on 127.0.0.1:\(bound.rawValue)")
     }
 
-    // MARK: HTTP plumbing (request parse + chunked streaming response)
+    // MARK: Requests
 
-    private func receive(_ connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
-            [weak self] data, _, complete, error in
-            guard let self, error == nil else {
-                connection.cancel()
-                return
-            }
-            var buffer = buffer
-            if let data { buffer.append(data) }
+    static let maxBodyBytes = 512 * 1024
 
-            do {
-                if let request = try ParsedRequest(data: buffer) {
-                    self.handle(request, connection: connection)
-                } else if complete || buffer.count > Self.maxRequestBytes {
-                    connection.cancel()
-                } else {
-                    self.receive(connection, buffer: buffer)
-                }
-            } catch {
-                connection.cancel()
-            }
-        }
-    }
-
-    static let maxRequestBytes = 512 * 1024
-
-    struct MalformedRequest: Error {}
-
-    struct ParsedRequest {
-        var method: String
-        var path: String
-        var headers: [String: String]
-        var body: Data
-
-        /// nil while the request is still incomplete; throws when it can
-        /// never become valid. This runs before authentication, on bytes
-        /// any local process can send, so nothing here may trap.
-        init?(data: Data) throws {
-            guard let headerEnd = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-            guard let head = String(data: data[..<headerEnd.lowerBound], encoding: .utf8)
-            else { throw MalformedRequest() }
-            let lines = head.components(separatedBy: "\r\n")
-            let parts = lines[0].components(separatedBy: " ")
-            guard parts.count >= 2 else { throw MalformedRequest() }
-
-            var headers: [String: String] = [:]
-            for line in lines.dropFirst() {
-                let kv = line.split(separator: ":", maxSplits: 1)
-                if kv.count == 2 {
-                    headers[kv[0].lowercased()] = kv[1].trimmingCharacters(in: .whitespaces)
-                }
-            }
-            guard let contentLength = Int(headers["content-length"] ?? "0"),
-                  (0...AgentServer.maxRequestBytes).contains(contentLength)
-            else { throw MalformedRequest() }
-            let bodyStart = headerEnd.upperBound
-            guard data.count - bodyStart >= contentLength else { return nil }
-
-            self.method = parts[0]
-            self.path = parts[1]
-            self.headers = headers
-            self.body = data.subdata(in: bodyStart..<(bodyStart + contentLength))
-        }
-    }
-
-    private func handle(_ request: ParsedRequest, connection: NWConnection) {
+    private func handle(_ request: LocalHTTP.Request, connection: NWConnection) {
         // Auth + anti-rebinding + anti-CSRF, before touching the body.
         guard isAuthorized(request) else {
-            send(connection, raw: "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 403)
             return
         }
         if request.method == "POST", request.path == "/confirm" {
@@ -176,32 +117,34 @@ final class AgentServer {
                   let id = json["id"] as? String,
                   let allow = json["allow"] as? Bool
             else {
-                send(connection, raw: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                respond(connection, status: 400)
                 return
             }
             Task { @MainActor in
                 ConfirmationBroker.shared.resolve(id: id, allow: allow)
             }
-            send(connection, raw: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 200)
             return
         }
         if request.method == "POST", handleHookRequest(request, connection: connection) {
             return
         }
         guard request.method == "POST", request.path == "/ask" else {
-            send(connection, raw: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 404)
             return
         }
         let prompt = String(data: request.body, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !prompt.isEmpty else {
-            send(connection, raw: "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            respond(connection, status: 400)
             return
         }
         let cwd = request.headers["x-pigeon-cwd"] ?? FileManager.default.homeDirectoryForCurrentUser.path
         let surfaceID = request.headers["x-pigeon-surface"]
 
-        send(connection, raw: "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+        connection.send(
+            content: LocalHTTP.chunkedHead(contentType: "text/plain; charset=utf-8"),
+            completion: .contentProcessed { _ in })
 
         Task { @MainActor in
             await self.streamAgent(
@@ -354,7 +297,7 @@ final class AgentServer {
     /// absent browser Origin. A malicious web page cannot forge the
     /// token, cannot set Host, and cannot omit Origin on a cross-origin
     /// request — so it fails all three.
-    private func isAuthorized(_ request: ParsedRequest) -> Bool {
+    private func isAuthorized(_ request: LocalHTTP.Request) -> Bool {
         guard let auth = request.headers["authorization"],
               auth.hasPrefix("Bearer "),
               constantTimeEquals(String(auth.dropFirst(7)), token)
@@ -380,22 +323,20 @@ final class AgentServer {
 
     // MARK: Low-level send helpers
 
-    func send(_ connection: NWConnection, raw: String) {
-        connection.send(content: Data(raw.utf8), completion: .contentProcessed { _ in })
+    /// Bodiless response, then close.
+    func respond(_ connection: NWConnection, status: Int) {
+        LocalHTTP.send(LocalHTTP.Response(status: status), on: connection)
     }
 
     private func sendChunk(_ connection: NWConnection, _ text: String) {
         let data = Data(text.utf8)
         guard !data.isEmpty else { return }
-        var frame = Data(String(format: "%X\r\n", data.count).utf8)
-        frame.append(data)
-        frame.append(Data("\r\n".utf8))
-        connection.send(content: frame, completion: .contentProcessed { _ in })
+        connection.send(content: LocalHTTP.chunk(data), completion: .contentProcessed { _ in })
     }
 
     private func finishChunks(_ connection: NWConnection) {
         connection.send(
-            content: Data("0\r\n\r\n".utf8),
+            content: LocalHTTP.lastChunk,
             completion: .contentProcessed { _ in connection.cancel() })
     }
 }

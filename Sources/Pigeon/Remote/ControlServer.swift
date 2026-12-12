@@ -27,7 +27,7 @@ final class ControlServer {
     private var acceptSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "pigeon.control-server")
 
-    private static let maxRequestBytes = 1 << 20
+    private static let maxBodyBytes = 1 << 20
 
     init(socketPath: String) {
         self.socketPath = socketPath
@@ -135,15 +135,22 @@ final class ControlServer {
     }
 
     private func serve(_ fd: Int32, peerPID: pid_t) {
-        guard let request = Self.readRequest(fd) else {
-            Self.writeResponse(fd, status: 400, body: "pigeon: malformed request\n")
+        let request: LocalHTTP.Request
+        switch Self.readRequest(fd) {
+        case .success(let parsed):
+            request = parsed
+        case .failure(let response):
+            Self.write(response, to: fd)
             return
         }
-        guard request.method == "POST", request.path == "/cli",
-              let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+        guard request.method == "POST", request.path == "/cli" else {
+            Self.write(LocalHTTP.Response(status: 404, text: "pigeon: unknown endpoint\n"), to: fd)
+            return
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
               let argv = json["argv"] as? [String]
         else {
-            Self.writeResponse(fd, status: 404, body: "pigeon: unknown endpoint\n")
+            Self.write(LocalHTTP.Response(status: 400, text: "pigeon: body must be {\"argv\": [...]}\n"), to: fd)
             return
         }
         let cwd = json["cwd"] as? String
@@ -152,84 +159,50 @@ final class ControlServer {
             let response = await ControlCommands.run(
                 argv: argv, cwd: cwd, callerInsidePigeon: insidePigeon)
             DispatchQueue.global(qos: .userInitiated).async {
-                Self.writeResponse(fd, status: response.status, body: response.body)
+                Self.write(LocalHTTP.Response(status: response.status, text: response.body), to: fd)
             }
         }
     }
 
-    private struct Request {
-        var method: String
-        var path: String
-        var body: Data
+    private enum ReadOutcome {
+        case success(LocalHTTP.Request)
+        case failure(LocalHTTP.Response)
     }
 
-    private static func readRequest(_ fd: Int32) -> Request? {
+    private static func readRequest(_ fd: Int32) -> ReadOutcome {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while data.count <= Self.maxRequestBytes {
-            switch parse(data) {
-            case .complete(let request): return request
-            case .invalid: return nil
-            case .incomplete: break
+        while true {
+            switch LocalHTTP.parse(data, maxBodyBytes: maxBodyBytes) {
+            case .complete(let request):
+                return .success(request)
+            case .invalid(let status, let reason):
+                return .failure(LocalHTTP.Response(status: status, text: "pigeon: \(reason)\n"))
+            case .incomplete:
+                break
             }
             let count = read(fd, &buffer, buffer.count)
-            guard count > 0 else { return nil }
+            guard count > 0 else {
+                return .failure(LocalHTTP.Response(status: 400, text: "pigeon: incomplete request\n"))
+            }
             data.append(buffer, count: count)
         }
-        return nil
     }
 
-    private enum Parse {
-        case incomplete
-        case invalid
-        case complete(Request)
-    }
-
-    private static func parse(_ data: Data) -> Parse {
-        guard let headerEnd = data.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
-        guard let head = String(data: data[..<headerEnd.lowerBound], encoding: .utf8)
-        else { return .invalid }
-        let lines = head.components(separatedBy: "\r\n")
-        let parts = lines[0].components(separatedBy: " ")
-        guard parts.count >= 2 else { return .invalid }
-        var contentLength = 0
-        for line in lines.dropFirst() {
-            let pair = line.split(separator: ":", maxSplits: 1)
-            if pair.count == 2, pair[0].lowercased() == "content-length" {
-                guard let length = Int(pair[1].trimmingCharacters(in: .whitespaces)),
-                      (0...maxRequestBytes).contains(length)
-                else { return .invalid }
-                contentLength = length
-            }
-        }
-        let bodyStart = headerEnd.upperBound
-        guard data.count - bodyStart >= contentLength else { return .incomplete }
-        return .complete(Request(
-            method: parts[0], path: parts[1],
-            body: data.subdata(in: bodyStart..<(bodyStart + contentLength))))
-    }
-
-    private static func writeResponse(_ fd: Int32, status: Int, body: String) {
-        let reason: String
-        switch status {
-        case 200: reason = "OK"
-        case 400: reason = "Bad Request"
-        case 403: reason = "Forbidden"
-        case 404: reason = "Not Found"
-        case 409: reason = "Conflict"
-        default: reason = "Error"
-        }
-        let bodyData = Data(body.utf8)
-        var response = Data((
-            "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                + "Content-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n").utf8)
-        response.append(bodyData)
-        response.withUnsafeBytes { raw in
+    /// Write the whole response (blocking, bounded by SO_SNDTIMEO), then
+    /// close the connection.
+    private static func write(_ response: LocalHTTP.Response, to fd: Int32) {
+        response.serialized.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
-                let written = write(fd, raw.baseAddress! + offset, raw.count - offset)
-                if written <= 0 { break }
-                offset += written
+                let written = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if written > 0 {
+                    offset += written
+                } else if written < 0, errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
             }
         }
         close(fd)
