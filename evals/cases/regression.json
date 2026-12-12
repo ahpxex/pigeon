@@ -222,6 +222,163 @@
     ]
   },
   {
+    "name": "read-file-latin1",
+    "prompt": "show me the menu file in latin1",
+    "fixture": {
+      "menu.txt": {
+        "base64": "Y2Fm6SBhdSBsYWl0Cg=="
+      }
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "arguments": {
+              "path": "menu.txt"
+            }
+          }
+        ]
+      },
+      {
+        "echo_tool_results": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "tool_result: caf� au lait"
+      },
+      {
+        "type": "not_contains",
+        "value": "cannot read"
+      }
+    ]
+  },
+  {
+    "name": "read-file-binary",
+    "prompt": "what is inside the blob file",
+    "fixture": {
+      "blob.bin": {
+        "base64": "AAECUE5H"
+      }
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "arguments": {
+              "path": "blob.bin"
+            }
+          }
+        ]
+      },
+      {
+        "echo_tool_results": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "tool_result: (binary file, 6 bytes; not shown)"
+      }
+    ]
+  },
+  {
+    "name": "read-file-huge",
+    "prompt": "peek at the huge log",
+    "fixture": {
+      "huge.log": {
+        "repeat": "abcdefghi\n",
+        "n": 30000
+      }
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "arguments": {
+              "path": "huge.log"
+            }
+          }
+        ]
+      },
+      {
+        "echo_tool_results": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "… (300000 bytes total; showing the first 60 lines)"
+      },
+      {
+        "type": "count",
+        "value": "abcdefghi",
+        "n": 60
+      }
+    ]
+  },
+  {
+    "name": "read-file-line-count",
+    "prompt": "first two lines of the abc file",
+    "fixture": {
+      "abc.txt": "a\nb\nc\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "arguments": {
+              "path": "abc.txt",
+              "lines": 2
+            }
+          }
+        ]
+      },
+      {
+        "echo_tool_results": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "tool_result: a\nb\n… (3 lines total)"
+      }
+    ]
+  },
+  {
+    "name": "read-file-directory",
+    "prompt": "read the folder named sub",
+    "fixture": {
+      "sub/": ""
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "arguments": {
+              "path": "sub"
+            }
+          }
+        ]
+      },
+      {
+        "echo_tool_results": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "it's a directory (use list_dir)"
+      }
+    ]
+  },
+  {
     "name": "run-command-pipeline",
     "prompt": "eval run command pipeline",
     "fixture": {

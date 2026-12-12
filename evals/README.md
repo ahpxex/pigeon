@@ -46,9 +46,11 @@ schema（JSON，见 `cases/*.json`）：
 - `name` / `prompt`：唯一标识；mock 按 `prompt` 子串匹配场景，prompt 间不要互为子串。
 - `turns`（回归用例）：脚本化助手回合，第 N 回合应答 loop 的第 N 轮（按最后一条
   user 消息之后的 assistant 数计轮）。`{"text":...}`、`{"tool_calls":[{name,arguments}]}`、
-  `{"echo_user_count": true}`（回 `user_count=N`，测记忆）。不带 `turns` 的是 live
+  `{"echo_user_count": true}`（回 `user_count=N`，测记忆）。`{"echo_tool_results": true}`（把本请求最后一轮的工具结果逐条回成
+  `tool_result: <content>`，断言模型实际看到了什么）。不带 `turns` 的是 live
   用例，需 `--live` 才跑。
 - `fixture`：造临时 cwd。值为字符串=文件内容；`{"repeat":"x","n":20000}` 生成大文件；
+  `{"base64":"..."}` 写原始字节（二进制、非 UTF-8 文本）；
   键以 `/` 结尾建目录。
 - `confirm`：`"allow"`/`"deny"`（默认 deny）——对确认哨兵的应答；捕获文本中以
   `[confirm-request] <display>` 出现。

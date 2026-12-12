@@ -31,13 +31,21 @@ enum Checks {
             try FileManager.default.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent,
                 withIntermediateDirectories: true)
-            var content = value as? String ?? ""
-            if let generator = value as? [String: Any],
-               let unit = generator["repeat"] as? String,
-               let count = generator["n"] as? Int {
-                content = String(repeating: unit, count: count)
+            var content = Data((value as? String ?? "").utf8)
+            if let generator = value as? [String: Any] {
+                if let unit = generator["repeat"] as? String,
+                   let count = generator["n"] as? Int {
+                    content = Data(String(repeating: unit, count: count).utf8)
+                } else if let encoded = generator["base64"] as? String {
+                    // Raw bytes: binary files, non-UTF-8 text.
+                    guard let bytes = Data(base64Encoded: encoded) else {
+                        throw CocoaError(.fileWriteInapplicableStringEncoding,
+                                         userInfo: [NSFilePathErrorKey: path])
+                    }
+                    content = bytes
+                }
             }
-            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            try content.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
         return root
     }

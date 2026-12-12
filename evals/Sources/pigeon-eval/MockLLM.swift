@@ -11,7 +11,10 @@ import Network
 /// - turn N answers loop round N, counting assistant messages AFTER the
 ///   last user message;
 /// - a turn with `echo_user_count: true` replies "user_count=N" — used
-///   to assert conversation memory.
+///   to assert conversation memory;
+/// - a turn with `echo_tool_results: true` replies with the tool results
+///   of this request's last round, one "tool_result: <content>" line
+///   each — used to assert what the model was actually shown.
 ///
 /// SSE text goes out in 7-char chunks so markdown tokens split across
 /// deltas, exercising the streaming renderer.
@@ -55,6 +58,13 @@ final class MockLLM {
         var turn = pickTurn(prompt: prompt, round: rounds)
         if turn["echo_user_count"] as? Bool == true {
             turn["text"] = "user_count=\(userCount)\n"
+        }
+        if turn["echo_tool_results"] as? Bool == true {
+            let results = messages.dropFirst(lastUser + 1).reversed()
+                .prefix { $0["role"] as? String == "tool" }.reversed()
+            turn["text"] = results.isEmpty
+                ? "tool_result: (none)\n"
+                : results.map { "tool_result: \($0["content"] as? String ?? "")\n" }.joined()
         }
 
         // `http_error`: {status, body} — the provider refuses the request.
