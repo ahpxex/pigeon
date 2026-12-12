@@ -15,6 +15,11 @@ struct TerminalSettingsTab: View {
 
     var body: some View {
         Form {
+            if let error = kernel.writeError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
             Section("Font") {
                 Picker("Font family", selection: $kernel.fontFamily) {
                     Text("System default").tag("")
@@ -69,14 +74,8 @@ struct TerminalSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: kernel.fontFamily) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.fontSize) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.themeID) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.autoTheme) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.lightThemeID) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.darkThemeID) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.cursorStyle) { _ in kernel.scheduleApply() }
-        .onChange(of: kernel.backgroundOpacity) { _ in kernel.scheduleApply() }
+        // Writes come from KernelSettings itself on user changes;
+        // reading the config back here never writes.
         .onAppear { kernel.loadFromConfig() }
     }
 

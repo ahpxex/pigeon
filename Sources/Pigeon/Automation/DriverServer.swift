@@ -499,6 +499,12 @@ final class DriverServer {
         case ("GET", "/kernel"):
             return LocalHTTP.Response(json: kernelJSON())
 
+        case ("POST", "/kernel/load"):
+            // What the Terminal settings tab does when it appears: read
+            // the values back from the loaded config (must never write).
+            KernelSettings.shared.loadFromConfig()
+            return LocalHTTP.Response(json: kernelJSON())
+
         case ("POST", "/kernel"):
             guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]
             else { return LocalHTTP.Response(status: 400, error: "body must be JSON") }
@@ -690,6 +696,7 @@ final class DriverServer {
             "theme": kernel.themeID as Any,
             "cursorStyle": kernel.cursorStyle.rawValue,
             "backgroundOpacity": kernel.backgroundOpacity,
+            "writeError": kernel.writeError as Any,
             "copyOnSelect": configEnum("copy-on-select") as Any,
             "clipboardWrite": configEnum("clipboard-write") as Any,
         ]

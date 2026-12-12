@@ -10,6 +10,11 @@ import SwiftUI
 /// values win over anything hand-written above it (ghostty semantics:
 /// last value wins). Everything outside the block is left untouched for
 /// hand editing.
+///
+/// The block is rewritten only when the user changes a setting here.
+/// Loading the current values (when the Settings window opens) must not
+/// write: it would pin hand-edited values into the block, where they then
+/// silently override every later hand edit.
 @MainActor
 final class KernelSettings: ObservableObject {
     static let shared = KernelSettings()
@@ -34,26 +39,58 @@ final class KernelSettings: ObservableObject {
     /// Empty string = system default font. Persisted in defaults because
     /// repeatable config keys can't be read back through ghostty_config_get.
     @Published var fontFamily: String = "" {
-        didSet { UserDefaults.standard.set(fontFamily, forKey: "kernelFontFamily") }
+        didSet {
+            UserDefaults.standard.set(fontFamily, forKey: "kernelFontFamily")
+            settingChanged(fontFamily != oldValue)
+        }
     }
-    @Published var fontSize: Double = 13
+    @Published var fontSize: Double = 13 {
+        didSet { settingChanged(fontSize != oldValue) }
+    }
     /// TerminalTheme id; nil = whatever the config file says.
     @Published var themeID: String? {
-        didSet { UserDefaults.standard.set(themeID, forKey: "kernelThemeID") }
+        didSet {
+            UserDefaults.standard.set(themeID, forKey: "kernelThemeID")
+            settingChanged(themeID != oldValue)
+        }
     }
     /// When on, the terminal theme follows the system appearance using
     /// the light/dark theme pair below instead of the single themeID.
     @Published var autoTheme: Bool {
-        didSet { UserDefaults.standard.set(autoTheme, forKey: "kernelThemeAuto") }
+        didSet {
+            UserDefaults.standard.set(autoTheme, forKey: "kernelThemeAuto")
+            settingChanged(autoTheme != oldValue)
+        }
     }
     @Published var lightThemeID: String? {
-        didSet { UserDefaults.standard.set(lightThemeID, forKey: "kernelLightThemeID") }
+        didSet {
+            UserDefaults.standard.set(lightThemeID, forKey: "kernelLightThemeID")
+            settingChanged(lightThemeID != oldValue)
+        }
     }
     @Published var darkThemeID: String? {
-        didSet { UserDefaults.standard.set(darkThemeID, forKey: "kernelDarkThemeID") }
+        didSet {
+            UserDefaults.standard.set(darkThemeID, forKey: "kernelDarkThemeID")
+            settingChanged(darkThemeID != oldValue)
+        }
     }
-    @Published var cursorStyle: CursorStyle = .block
-    @Published var backgroundOpacity: Double = 1.0
+    @Published var cursorStyle: CursorStyle = .block {
+        didSet { settingChanged(cursorStyle != oldValue) }
+    }
+    @Published var backgroundOpacity: Double = 1.0 {
+        didSet { settingChanged(backgroundOpacity != oldValue) }
+    }
+
+    /// Why the last write of the managed block failed; nil once one
+    /// succeeds. Shown in the Terminal settings tab.
+    @Published private(set) var writeError: String?
+
+    /// Set while values are restored (from defaults at init, from the
+    /// config when Settings opens): those assignments are not user
+    /// changes and must not rewrite the block. Needed in init too: once
+    /// every stored property has a value, later assignments there run
+    /// the full setter, didSet included.
+    private var isRestoring = false
 
     /// Monospace font families installed on this machine.
     static let monospaceFamilies: [String] = {
@@ -75,6 +112,7 @@ final class KernelSettings: ObservableObject {
     private var applyTask: Task<Void, Never>?
 
     private init() {
+        isRestoring = true
         themeID = UserDefaults.standard.string(forKey: "kernelThemeID")
         autoTheme = UserDefaults.standard.bool(forKey: "kernelThemeAuto")
         lightThemeID = UserDefaults.standard.string(forKey: "kernelLightThemeID")
@@ -83,6 +121,7 @@ final class KernelSettings: ObservableObject {
             ?? UserDefaults.standard.string(forKey: "kernelThemeID")
             ?? "one-dark"
         fontFamily = UserDefaults.standard.string(forKey: "kernelFontFamily") ?? ""
+        isRestoring = false
         loadFromConfig()
     }
 
@@ -108,28 +147,38 @@ final class KernelSettings: ObservableObject {
     /// the GUI selection persists in defaults instead.)
     func loadFromConfig() {
         guard let config = Ghostty.App.shared.config else { return }
+        isRestoring = true
+        defer { isRestoring = false }
 
         var size: Float = 13
-        if key("font-size", into: &size, config: config) {
+        if key("font-size", into: &size, config: config), Double(size) != fontSize {
             fontSize = Double(size)
         }
 
         var style: UnsafePointer<CChar>? = nil
         if key("cursor-style", into: &style, config: config), let style,
-           let parsed = CursorStyle(rawValue: String(cString: style)) {
+           let parsed = CursorStyle(rawValue: String(cString: style)), parsed != cursorStyle {
             cursorStyle = parsed
         }
 
         var opacity: Double = 1
-        if key("background-opacity", into: &opacity, config: config) {
+        if key("background-opacity", into: &opacity, config: config), opacity != backgroundOpacity {
             backgroundOpacity = opacity
         }
     }
 
     private func key<T>(_ name: String, into value: inout T, config: ghostty_config_t) -> Bool {
         withUnsafeMutablePointer(to: &value) { ptr in
-            ghostty_config_get(config, ptr, name, UInt(name.count))
+            ghostty_config_get(config, ptr, name, UInt(name.utf8.count))
         }
+    }
+
+    /// didSet fires on every assignment, including SwiftUI bindings
+    /// writing back the value they already hold; only a real change by
+    /// the user rewrites the block.
+    private func settingChanged(_ changed: Bool) {
+        guard changed, !isRestoring else { return }
+        scheduleApply()
     }
 
     /// Debounced write + live reload (sliders fire continuously).
@@ -144,6 +193,7 @@ final class KernelSettings: ObservableObject {
 
     /// Rewrite the managed block and push the config to live surfaces.
     func apply() {
+        applyTask?.cancel()
         var lines = ["", Self.beginMarker]
         if !fontFamily.trimmingCharacters(in: .whitespaces).isEmpty {
             // font-family is a repeatable key (fallback list); an empty
@@ -166,13 +216,17 @@ final class KernelSettings: ObservableObject {
 
         let url = Ghostty.ConfigStore.configFileURL
         Ghostty.ConfigStore.prepare()
-        var contents = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        contents = Self.strippingManagedBlock(from: contents)
-        contents += lines.joined(separator: "\n") + "\n"
         do {
-            try contents.write(to: url, atomically: true, encoding: .utf8)
+            // An unreadable config is an error, not an empty file:
+            // rewriting it would leave only the managed block.
+            var contents = try UserFiles.readTextIfPresent(url) ?? ""
+            contents = Self.strippingManagedBlock(from: contents)
+            contents += lines.joined(separator: "\n") + "\n"
+            try UserFiles.write(Data(contents.utf8), to: url)
+            writeError = nil
         } catch {
-            Ghostty.logger.error("failed to write config: \(error)")
+            Ghostty.logger.error("failed to write config: \(error.localizedDescription, privacy: .public)")
+            writeError = "Settings weren't saved: \(error.localizedDescription)"
             return
         }
         Ghostty.App.shared.reloadConfig()
