@@ -9,8 +9,27 @@ enum Ghostty {
     /// One-time global initialization of libghostty. Must complete
     /// successfully before any other libghostty API is used.
     static let initialized: Bool = {
-        ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS
+        detachFromLaunchingTerminal()
+        return ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS
     }()
+
+    /// Started with `open` from a terminal, the app inherits that terminal
+    /// session's environment — and from a Pigeon or Ghostty tab, that
+    /// includes variables naming *that* app: libghostty takes
+    /// GHOSTTY_RESOURCES_DIR over the bundle it runs from (a dev build
+    /// started from the installed Pigeon loaded the installed shell
+    /// integration), and the PIGEON_* trio would point this instance's
+    /// shells at the other instance's agent server wherever a surface
+    /// didn't set its own. Every one of these is set per surface by
+    /// libghostty or SurfaceView; none may be inherited.
+    private static func detachFromLaunchingTerminal() {
+        for name in [
+            "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR", "GHOSTTY_SURFACE_ID", "TERMINFO",
+            "PIGEON_AGENT_PORT", "PIGEON_AGENT_TOKEN", "PIGEON_SURFACE_ID",
+        ] {
+            unsetenv(name)
+        }
+    }
 
     /// Translate AppKit modifier flags to the libghostty mods bitmask.
     static func mods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
