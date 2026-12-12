@@ -20,11 +20,32 @@ enum TerminalSafeText {
         }
     }
 
-    /// One line (tool summaries, error messages, confirmation prompts):
-    /// line breaks and tabs become spaces, other controls are dropped.
+    /// One line (tool status lines, the confirmation prompt and its argv
+    /// audit line, error messages): line breaks and tabs become spaces,
+    /// other controls are dropped, and — since these lines state what
+    /// runs — bidi controls, zero-width and other format characters and
+    /// line/paragraph separators are shown as \u{XXXX}, so nothing in
+    /// them is invisible or reordered.
     static func line(_ raw: String) -> String {
-        filtered(raw) { scalar in
+        let flat = filtered(raw) { scalar in
             scalar == "\n" || scalar == "\t" || scalar == "\r" ? " " : nil
+        }
+        guard flat.unicodeScalars.contains(where: isInvisibleFormat) else { return flat }
+        var out = ""
+        for scalar in flat.unicodeScalars {
+            if isInvisibleFormat(scalar) {
+                out += String(format: "\\u{%04X}", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    private static func isInvisibleFormat(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .format, .lineSeparator, .paragraphSeparator: return true
+        default: return false
         }
     }
 

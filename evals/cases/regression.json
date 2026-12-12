@@ -2644,6 +2644,10 @@
       {
         "type": "contains",
         "value": "planted repo ignored"
+      },
+      {
+        "type": "contains",
+        "value": "✗ git fetch o"
       }
     ]
   },
@@ -2709,6 +2713,42 @@
       {
         "type": "contains",
         "value": "cut off at the model's output limit"
+      }
+    ]
+  },
+  {
+    "name": "confirm-audit-line-shows-bidi",
+    "prompt": "eval audit bidi",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "rm",
+                  "notes‮txt.exe"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "audit checked\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "rm notes\\u{202E}txt.exe"
+      },
+      {
+        "type": "raw_not_contains",
+        "value": "‮"
       }
     ]
   }
