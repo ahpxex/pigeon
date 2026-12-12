@@ -179,6 +179,8 @@ final class DriverServer {
                     "id": group.id.uuidString,
                     "name": group.name,
                     "expanded": group.isExpanded,
+                    // Directory of a folder auto-group; null = user group.
+                    "autoPath": group.autoPath ?? NSNull(),
                 ]
             }
             let windowsJSON: [[String: Any]] = managers.map { m in

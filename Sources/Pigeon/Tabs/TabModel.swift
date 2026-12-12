@@ -221,13 +221,23 @@ final class TabManager: ObservableObject {
             if previous != nil { assign(tab, to: nil) }
         } else {
             let label = TerminalTab.folderLabel(pwd)
+            // This directory's own group first; then a group the user
+            // made under the same name, which the tab joins as a guest —
+            // it stays the user's (no autoPath, so it is never pruned).
+            // Another directory's auto group of the same name ("src") is
+            // not reused: retargeting it would pull its tabs along.
             let group = groups.first { $0.autoPath == pwd }
-                ?? groups.first { $0.name == label }
-                ?? createGroup(named: label)
-            group.autoPath = pwd
+                ?? groups.first { $0.autoPath == nil && $0.name == label }
+                ?? createAutoGroup(named: label, for: pwd)
             assign(tab, to: group)
         }
-        pruneEmptyAutoGroups()
+    }
+
+    private func createAutoGroup(named name: String, for path: String) -> TabGroup {
+        let group = TabGroup(name: name)
+        group.autoPath = path
+        groups.append(group)
+        return group
     }
 
     /// Auto-created groups vanish once their last tab moves on; groups
@@ -308,17 +318,30 @@ final class TabManager: ObservableObject {
 
     @discardableResult
     func createGroup(named name: String? = nil) -> TabGroup {
-        let group = TabGroup(name: name ?? "Group \(groups.count + 1)")
+        let group = TabGroup(name: name ?? nextGroupName())
         groups.append(group)
         return group
     }
 
+    /// "Group N" with the smallest N not already taken (counting groups
+    /// misnumbers after a deletion and repeats names).
+    private func nextGroupName() -> String {
+        let taken = Set(groups.map(\.name))
+        var n = 1
+        while taken.contains("Group \(n)") { n += 1 }
+        return "Group \(n)"
+    }
+
+    /// Every way a tab changes group (cd, drag, menu, driver) goes
+    /// through here, so an auto group left empty is pruned whichever
+    /// way its last tab left.
     func assign(_ tab: TerminalTab, to group: TabGroup?) {
         // groupID lives on the tab, but which sidebar section a tab renders
         // in is derived state of this manager — publish the change here so
         // the sidebar recomputes its sections.
         objectWillChange.send()
         tab.groupID = group?.id
+        pruneEmptyAutoGroups()
     }
 
     /// Delete a group; members (if any) return to the top level.
