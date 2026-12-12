@@ -59,53 +59,64 @@ enum ActivityHooks {
     /// changing this marker would invalidate an already-approved hook.
     private static let jsonHookVersionMarker = "pigeon-activity-v2"
 
-    /// The reporter is stateless glue driven by per-tab env vars, so it
-    /// lives in the production config directory regardless of which app
-    /// variant installed it — both variants share it happily.
-    static var reporterURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/pigeon/hooks/\(reporterName)")
-    }
+    /// Where every file lives, relative to one home directory. The app
+    /// always uses the real home (`.user`); tests point it at a scratch
+    /// directory so they never touch the user's agent configs.
+    struct Location {
+        let home: URL
 
-    private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+        static var user: Location {
+            Location(home: FileManager.default.homeDirectoryForCurrentUser)
+        }
 
-    private static var claudeSettingsURL: URL {
-        home.appendingPathComponent(".claude/settings.json")
-    }
-    private static var codexHooksURL: URL {
-        home.appendingPathComponent(".codex/hooks.json")
-    }
-    private static var codexConfigURL: URL {
-        home.appendingPathComponent(".codex/config.toml")
-    }
-    private static var piExtensionURL: URL {
-        home.appendingPathComponent(".pi/agent/extensions/\(reporterName).ts")
+        /// The reporter is stateless glue driven by per-tab env vars, so it
+        /// lives in the production config directory regardless of which
+        /// app variant installed it — both variants share it happily.
+        var reporter: URL {
+            home.appendingPathComponent(".config/pigeon/hooks/\(reporterName)")
+        }
+        var claudeSettings: URL { home.appendingPathComponent(".claude/settings.json") }
+        var codexHooks: URL { home.appendingPathComponent(".codex/hooks.json") }
+        var codexConfig: URL { home.appendingPathComponent(".codex/config.toml") }
+        var piExtension: URL {
+            home.appendingPathComponent(".pi/agent/extensions/\(reporterName).ts")
+        }
+
+        func hookConfig(for source: Source) -> URL? {
+            switch source {
+            case .pi: return nil
+            case .claudeCode: return claudeSettings
+            case .codex: return codexHooks
+            }
+        }
     }
 
     // MARK: - Reporter script
 
-    static var isReporterInstalled: Bool {
-        guard FileManager.default.isExecutableFile(atPath: reporterURL.path),
-              let installed = try? String(contentsOf: reporterURL, encoding: .utf8)
+    static func isReporterInstalled(at location: Location = .user) -> Bool {
+        let url = location.reporter
+        guard FileManager.default.isExecutableFile(atPath: url.path),
+              let installed = try? String(contentsOf: url, encoding: .utf8)
         else { return false }
         return installed.contains(reporterVersionMarker)
     }
 
-    @discardableResult
-    static func installReporter() throws -> URL {
-        let dir = reporterURL.deletingLastPathComponent()
+    private static func installReporter(at location: Location) throws {
+        let url = location.reporter
         try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true,
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o755])
-        let data = Data(reporterScript.utf8)
-        try data.write(to: reporterURL, options: .atomic)
+        try Data(reporterScript.utf8).write(to: url, options: .atomic)
         try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755], ofItemAtPath: reporterURL.path)
-        return reporterURL
+            [.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
-    static func removeReporter() throws {
-        try? FileManager.default.removeItem(at: reporterURL)
+    private static func removeIfPresent(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        }
     }
 
     // MARK: - Per-source status
@@ -156,32 +167,25 @@ enum ActivityHooks {
         return hooks
     }
 
-    static func isInstalled(_ source: Source) -> Bool {
-        guard isReporterInstalled else { return false }
-        switch source {
-        case .pi:
-            guard let installed = try? String(contentsOf: piExtensionURL, encoding: .utf8)
+    static func isInstalled(_ source: Source, at location: Location = .user) -> Bool {
+        guard isReporterInstalled(at: location) else { return false }
+        guard let url = location.hookConfig(for: source) else {
+            guard let installed = try? String(contentsOf: location.piExtension, encoding: .utf8)
             else { return false }
             return installed.contains(reporterVersionMarker)
-        case .claudeCode:
-            return jsonHookEventsContainReporter(
-                at: claudeSettingsURL, events: jsonHooks(for: source).map(\.event),
-                requireCurrentVersion: true)
-        case .codex:
-            return jsonHookEventsContainReporter(
-                at: codexHooksURL, events: jsonHooks(for: source).map(\.event),
-                requireCurrentVersion: true)
         }
+        return jsonHookEventsAreCurrent(at: url, events: jsonHooks(for: source).map(\.event))
     }
 
     /// Bring integrations installed by an older Pigeon up to the current
     /// protocol. Presence is checked independently of version so an app
     /// update repairs stale scripts and commands without requiring a
     /// remove/reinstall cycle in Settings.
-    static func upgradeInstalledHooks() {
-        for source in Source.allCases where isConfigured(source) && !isInstalled(source) {
+    static func upgradeInstalledHooks(at location: Location = .user) {
+        for source in Source.allCases
+        where isConfigured(source, at: location) && !isInstalled(source, at: location) {
             do {
-                try install(source)
+                try install(source, at: location)
             } catch {
                 Ghostty.logger.error(
                     "activity hooks: failed to upgrade \(source.rawValue): \(error.localizedDescription)")
@@ -189,46 +193,44 @@ enum ActivityHooks {
         }
     }
 
-    private static func isConfigured(_ source: Source) -> Bool {
-        switch source {
-        case .pi:
-            return FileManager.default.fileExists(atPath: piExtensionURL.path)
-        case .claudeCode:
-            return jsonHooksMentionReporter(at: claudeSettingsURL)
-        case .codex:
-            return jsonHooksMentionReporter(at: codexHooksURL)
+    private static func isConfigured(_ source: Source, at location: Location) -> Bool {
+        guard let url = location.hookConfig(for: source) else {
+            return FileManager.default.fileExists(atPath: location.piExtension.path)
         }
+        return jsonHooksMentionReporter(at: url)
     }
 
     // MARK: - Install / remove
 
-    static func install(_ source: Source) throws {
-        try installReporter()
-        switch source {
-        case .pi:
-            try installPiExtension()
-        case .claudeCode:
-            try mergeJSONHooks(at: claudeSettingsURL, source: source)
-        case .codex:
-            try ensureCodexHooksEnabled()
-            try mergeJSONHooks(at: codexHooksURL, source: source)
+    static func install(_ source: Source, at location: Location = .user) throws {
+        // Validate the host's config before touching anything, so a file
+        // Pigeon refuses to rewrite leaves no half-installed state behind.
+        let merged: [String: Any]?
+        if let url = location.hookConfig(for: source) {
+            merged = try mergedJSONHooks(at: url, source: source)
+        } else {
+            merged = nil
+        }
+        if source == .codex {
+            try ensureCodexHooksEnabled(at: location.codexConfig)
+        }
+        try installReporter(at: location)
+        if let url = location.hookConfig(for: source) {
+            if let merged { try HookConfigFiles.writeJSONObject(merged, to: url) }
+        } else {
+            try installPiExtension(at: location)
         }
     }
 
-    static func remove(_ source: Source) throws {
-        switch source {
-        case .pi:
-            try? FileManager.default.removeItem(at: piExtensionURL)
-        case .claudeCode:
-            try removeJSONHooks(
-                at: claudeSettingsURL, events: jsonHooks(for: source).map(\.event))
-        case .codex:
-            try removeJSONHooks(
-                at: codexHooksURL, events: jsonHooks(for: source).map(\.event))
+    static func remove(_ source: Source, at location: Location = .user) throws {
+        if let url = location.hookConfig(for: source) {
+            try removeJSONHooks(at: url, events: jsonHooks(for: source).map(\.event))
+        } else {
+            try removeIfPresent(location.piExtension)
         }
         // The reporter only matters while some agent still points at it.
-        if !Source.allCases.contains(where: isInstalled) {
-            try removeReporter()
+        if !Source.allCases.contains(where: { isConfigured($0, at: location) }) {
+            try removeIfPresent(location.reporter)
         }
     }
 
@@ -237,16 +239,29 @@ enum ActivityHooks {
     /// Both hosts use the same shape: `hooks.<Event>[].hooks[].command`.
     /// Ours are appended per event; entries mentioning the reporter name
     /// (ours or stale copies from another variant) are replaced; anything
-    /// else in the file is preserved untouched.
-    private static func mergeJSONHooks(at url: URL, source: Source) throws {
-        var root = (try? Data(contentsOf: url))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) }
-            as? [String: Any] ?? [:]
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+    /// else in the file is preserved. A file whose shape isn't that (or
+    /// isn't JSON at all) throws instead of being replaced. nil = the file
+    /// already says exactly this; leave its formatting alone.
+    private static func mergedJSONHooks(at url: URL, source: Source) throws -> [String: Any]? {
+        let original = try HookConfigFiles.readJSONObject(at: url)
+        var root = original ?? [:]
+        var hooks: [String: Any]
+        switch root["hooks"] {
+        case nil: hooks = [:]
+        case let existing as [String: Any]: hooks = existing
+        default: throw HookConfigFiles.Failure.unexpectedShape(url, "\"hooks\" isn't an object")
+        }
 
         for hook in jsonHooks(for: source) {
-            var groups = hooks[hook.event] as? [[String: Any]] ?? []
-            groups.removeAll { mentionsReporter($0) }
+            var groups: [Any]
+            switch hooks[hook.event] {
+            case nil: groups = []
+            case let existing as [Any]: groups = existing
+            default:
+                throw HookConfigFiles.Failure.unexpectedShape(
+                    url, "hooks.\(hook.event) isn't a list")
+            }
+            groups.removeAll(where: isOurGroup)
             var command =
                 "$HOME/.config/pigeon/hooks/\(reporterName) \(hook.action) \(source.rawValue)"
             if hook.promptFile {
@@ -269,64 +284,66 @@ enum ActivityHooks {
         }
 
         root["hooks"] = hooks
-        let data = try JSONSerialization.data(
-            withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: .atomic)
+        if let original, NSDictionary(dictionary: original).isEqual(to: root) { return nil }
+        return root
     }
 
+    /// Removes our groups and nothing else. A missing file, or one with no
+    /// hooks object, has nothing of ours in it; an unparsable one throws
+    /// rather than being rewritten.
     private static func removeJSONHooks(at url: URL, events: [String]) throws {
-        guard var root = (try? Data(contentsOf: url))
-            .flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
-              var hooks = root["hooks"] as? [String: Any]
+        guard let original = try HookConfigFiles.readJSONObject(at: url),
+              var hooks = original["hooks"] as? [String: Any]
         else { return }
+        var root = original
         for event in events {
-            guard var groups = hooks[event] as? [[String: Any]] else { continue }
-            groups.removeAll { mentionsReporter($0) }
+            guard var groups = hooks[event] as? [Any] else { continue }
+            groups.removeAll(where: isOurGroup)
             if groups.isEmpty { hooks.removeValue(forKey: event) }
             else { hooks[event] = groups }
         }
         if hooks.isEmpty { root.removeValue(forKey: "hooks") }
         else { root["hooks"] = hooks }
-        let data = try JSONSerialization.data(
-            withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: .atomic)
+        if NSDictionary(dictionary: original).isEqual(to: root) { return }
+        try HookConfigFiles.writeJSONObject(root, to: url)
     }
 
-    private static func jsonHookEventsContainReporter(
-        at url: URL, events: [String], requireCurrentVersion: Bool
-    ) -> Bool {
-        guard let root = (try? Data(contentsOf: url))
-            .flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
+    private static func jsonHookGroups(at url: URL) -> [String: [Any]] {
+        guard let root = try? HookConfigFiles.readJSONObject(at: url),
               let hooks = root["hooks"] as? [String: Any]
-        else { return false }
+        else { return [:] }
+        return hooks.compactMapValues { $0 as? [Any] }
+    }
+
+    /// Every event has one of our groups, carrying the current command
+    /// marker.
+    private static func jsonHookEventsAreCurrent(at url: URL, events: [String]) -> Bool {
+        let groups = jsonHookGroups(at: url)
         return events.allSatisfy { event in
-            (hooks[event] as? [[String: Any]])?.contains { group in
-                guard mentionsReporter(group) else { return false }
-                guard requireCurrentVersion else { return true }
-                return (group["hooks"] as? [[String: Any]])?.contains {
-                    ($0["command"] as? String)?.contains(jsonHookVersionMarker) == true
-                } == true
+            groups[event]?.contains { group in
+                commands(in: group).contains {
+                    $0.contains(reporterName) && $0.contains(jsonHookVersionMarker)
+                }
             } == true
         }
     }
 
     private static func jsonHooksMentionReporter(at url: URL) -> Bool {
-        guard let root = (try? Data(contentsOf: url))
-            .flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
-              let hooks = root["hooks"] as? [String: Any]
-        else { return false }
-        return hooks.values.contains { value in
-            (value as? [[String: Any]])?.contains(where: mentionsReporter) == true
-        }
+        jsonHookGroups(at: url).values.contains { $0.contains(where: isOurGroup) }
     }
 
     /// A matcher group is ours if any of its hook commands invokes the
     /// reporter script (matched by name, not full path, so entries from
     /// either config directory count).
-    private static func mentionsReporter(_ group: [String: Any]) -> Bool {
-        (group["hooks"] as? [[String: Any]])?.contains {
-            ($0["command"] as? String)?.contains(reporterName) == true
-        } == true
+    private static func isOurGroup(_ group: Any) -> Bool {
+        commands(in: group).contains { $0.contains(reporterName) }
+    }
+
+    private static func commands(in group: Any) -> [String] {
+        guard let group = group as? [String: Any],
+              let hooks = group["hooks"] as? [Any]
+        else { return [] }
+        return hooks.compactMap { ($0 as? [String: Any])?["command"] as? String }
     }
 
     // MARK: - Codex feature flag (config.toml)
@@ -335,52 +352,28 @@ enum ActivityHooks {
     /// recent versions; if the key is absent we add it under `[features]`,
     /// and if the user explicitly set it to false we refuse rather than
     /// override their choice.
-    private static func ensureCodexHooksEnabled() throws {
-        let url = codexConfigURL
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        var lines = existing.components(separatedBy: "\n")
-
-        var inFeatures = false
-        var featureHeaderIndex: Int?
-        var i = 0
-        while i < lines.count {
-            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("[") {
-                inFeatures = trimmed == "[features]"
-                if inFeatures, featureHeaderIndex == nil { featureHeaderIndex = i }
-            } else if inFeatures, trimmed.hasPrefix("hooks") {
-                let value = trimmed
-                    .drop(while: { $0 != "=" })
-                    .dropFirst()
-                    .trimmingCharacters(in: .whitespaces)
-                if value == "true" { return }
-                if value == "false" { throw HookError.codexFeatureDisabled }
-                return // comment or malformed — treat as present, Codex will warn
+    private static func ensureCodexHooksEnabled(at url: URL) throws {
+        let existing: String
+        if let data = try HookConfigFiles.readIfPresent(url) {
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw HookConfigFiles.Failure.unreadable(url, "isn't UTF-8 text")
             }
-            i += 1
-        }
-
-        if let header = featureHeaderIndex {
-            lines.insert("hooks = true # added by Pigeon", at: header + 1)
+            existing = text
         } else {
-            if !lines.isEmpty, lines.last?.isEmpty == false { lines.append("") }
-            lines.append(contentsOf: [
-                "[features] # added by Pigeon",
-                "hooks = true",
-            ])
+            existing = ""
         }
-        try lines.joined(separator: "\n").appending("\n")
-            .write(to: url, atomically: true, encoding: .utf8)
+        guard let updated = try HookConfigFiles.enablingCodexHooks(in: existing, file: url)
+        else { return }
+        try HookConfigFiles.write(Data(updated.utf8), to: url)
     }
 
     // MARK: - pi extension
 
-    private static func installPiExtension() throws {
-        let dir = piExtensionURL.deletingLastPathComponent()
+    private static func installPiExtension(at location: Location) throws {
+        let url = location.piExtension
         try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true,
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o755])
-        try piExtensionSource.write(
-            to: piExtensionURL, atomically: true, encoding: .utf8)
+        try HookConfigFiles.write(Data(piExtensionSource.utf8), to: url)
     }
 }

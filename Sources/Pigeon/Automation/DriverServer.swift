@@ -387,7 +387,7 @@ final class DriverServer {
             return LocalHTTP.Response(json: ["ok": true])
 
         case ("GET", "/activity-hooks/state"):
-            var status: [String: Bool] = ["reporter": ActivityHooks.isReporterInstalled]
+            var status: [String: Bool] = ["reporter": ActivityHooks.isReporterInstalled()]
             for source in ActivityHooks.Source.allCases {
                 status[source.rawValue] = ActivityHooks.isInstalled(source)
             }
