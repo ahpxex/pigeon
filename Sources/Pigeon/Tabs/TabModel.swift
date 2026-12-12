@@ -311,6 +311,7 @@ final class TabManager: ObservableObject {
     private func forceClose(_ tab: TerminalTab) {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         let window = tab.surfaceView.window
+        let next = selectedTabID == tab.id ? successor(ofClosing: tab) : nil
         TabActivityMonitor.shared.remove(
             tabID: tab.id, surfaceID: tab.surfaceView.agentSurfaceID)
         tabs.remove(at: index)
@@ -330,10 +331,25 @@ final class TabManager: ObservableObject {
             window?.close()
             return
         }
-        if selectedTabID == tab.id {
-            selectedTabID = tabs[min(index, tabs.count - 1)].id
-            selectedTab?.hasUnread = false
+        if let next {
+            select(next)
         }
+    }
+
+    /// The tab to select when the selected `tab` closes: the next one
+    /// the sidebar shows below it, else the one above — skipping tabs
+    /// hidden in collapsed groups so the selection lands somewhere
+    /// visible. Only when every other tab is hidden does it fall back to
+    /// the nearest one (select() then expands its group).
+    private func successor(ofClosing tab: TerminalTab) -> TerminalTab? {
+        let ordered = visualOrderedTabs
+        guard let position = ordered.firstIndex(where: { $0.id == tab.id }) else { return nil }
+        let after = ordered[(position + 1)...]
+        let before = ordered[..<position].reversed()
+        let candidates = Array(after) + Array(before)
+        let collapsed = Set(groups.filter { !$0.isExpanded }.map(\.id))
+        return candidates.first { $0.groupID.map { !collapsed.contains($0) } ?? true }
+            ?? candidates.first
     }
 
     /// Whether closing the whole window should ask the user first.
