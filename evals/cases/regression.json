@@ -3632,5 +3632,101 @@
         "value": "done"
       }
     ]
+  },
+  {
+    "name": "cp-lowercase-r-follows-symlinks-confirms",
+    "prompt": "eval cp lowercase r follows symlinks confirms",
+    "fixture": {
+      "outside/.git/config": "x\n",
+      "pkg/link": {
+        "symlink": "../outside"
+      },
+      "pkg/b.txt": "b\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-r",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "chmod-acl-form-on-hidden-file-confirms",
+    "prompt": "eval chmod acl form on hidden file confirms",
+    "fixture": {
+      ".hook": "x\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "chmod",
+                  "-N",
+                  ".hook"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
   }
 ]
