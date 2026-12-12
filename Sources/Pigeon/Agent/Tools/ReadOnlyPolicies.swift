@@ -60,10 +60,10 @@ enum ReadOnlyPolicies {
             "proxy", "noproxy", "resolve", "connect-to", "retry",
             "retry-delay", "retry-max-time", "max-filesize", "limit-rate",
             "url", "cookie", "oauth2-bearer", "write-out", "max-redirs",
-            "form", "form-string",
+            "form", "form-string", "output",
         ],
         shortFlags: ["s", "S", "L", "i", "I", "v", "k", "f", "G", "N", "g", "4", "6", "0"],
-        shortValued: ["X", "H", "d", "m", "A", "e", "u", "r", "x", "b", "w", "F"])
+        shortValued: ["X", "H", "d", "m", "A", "e", "u", "r", "x", "b", "w", "F", "o"])
 
     private static func validateCurl(_ args: [String]) throws {
         let parsed = try OptionParser.parse(args, spec: curlSpec, program: "curl")
@@ -98,6 +98,13 @@ enum ReadOnlyPolicies {
                 // Without '=' the value is a cookie *file* to read.
                 if !value.contains("=") {
                     throw PolicyRejection(reason: "curl -b <file> reads a local cookie file; pass name=value instead")
+                }
+            case "-o", "--output":
+                // `-o /dev/null -w %{http_code}` is the everyday "what
+                // status does this return"; any other target is a write.
+                guard value == "/dev/null" else {
+                    throw PolicyRejection(reason: "curl \(option.name) writes a local file; "
+                        + "only \(option.name) /dev/null (discard the body) is allowed")
                 }
             case "--url":
                 try checkURLScheme(value)

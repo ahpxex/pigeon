@@ -820,11 +820,11 @@
     "expect": [
       {
         "type": "contains",
-        "value": "'--output' is not an allowed option for curl"
+        "value": "curl --output writes a local file; only --output /dev/null"
       },
       {
         "type": "contains",
-        "value": "'-o' (in '-sSo') is not an allowed option for curl"
+        "value": "curl -o writes a local file; only -o /dev/null"
       },
       {
         "type": "fixture_missing",
@@ -2771,6 +2771,46 @@
       {
         "type": "not_contains",
         "value": "previous_errors"
+      }
+    ]
+  },
+  {
+    "name": "curl-status-code-idiom-allowed",
+    "prompt": "eval curl status idiom",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-sS",
+                  "-o",
+                  "/dev/null",
+                  "-w",
+                  "%{http_code}",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "status checked\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "rejected:"
+      },
+      {
+        "type": "contains",
+        "value": "status checked"
       }
     ]
   }
