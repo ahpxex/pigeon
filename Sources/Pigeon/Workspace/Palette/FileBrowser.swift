@@ -520,26 +520,20 @@ private struct SearchResultList: View {
 }
 
 /// Open-with targets for the context menu.
+@MainActor
 enum FileOpenActions {
-    /// VS Code's CLI lives in /usr/local/bin (Intel) or
-    /// /opt/homebrew/bin (Apple Silicon); resolve whatever exists.
-    private static var codeBinary: String? {
-        ["/usr/local/bin/code", "/opt/homebrew/bin/code"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    static var hasVSCode: Bool { codeBinary != nil }
-
-    static func openInVSCode(_ url: URL) {
-        guard let code = codeBinary else { return }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: code)
-        process.arguments = [url.path]
-        try? process.run()
-    }
+    /// VS Code, found by bundle id wherever it is installed (the `code`
+    /// CLI is optional and its location varies).
+    static var vsCode: URL? { VSCode.appURL }
 
     static func openWithDefaultApp(_ url: URL) {
         NSWorkspace.shared.open(url)
+    }
+
+    /// Ask which application, then open with it.
+    static func openWithChosenApp(_ url: URL) {
+        guard let app = OpenWith.chooseApplication(toOpen: url) else { return }
+        OpenWith.open(url, with: app)
     }
 
     /// Reveal in Finder — the natural third leg of an open-with menu.
@@ -549,14 +543,16 @@ enum FileOpenActions {
 }
 
 /// Context menu pieces shared by tree rows and search results.
+@MainActor
 struct FileContextMenu {
     let url: URL
 
     @ViewBuilder var content: some View {
-        if FileOpenActions.hasVSCode {
-            Button("Open in VS Code") { FileOpenActions.openInVSCode(url) }
+        Button("Open") { FileOpenActions.openWithDefaultApp(url) }
+        if let vsCode = FileOpenActions.vsCode {
+            Button("Open in VS Code") { OpenWith.open(url, with: vsCode) }
         }
-        Button("Open With…") { FileOpenActions.openWithDefaultApp(url) }
+        Button("Open With…") { FileOpenActions.openWithChosenApp(url) }
         Button("Reveal in Finder") { FileOpenActions.revealInFinder(url) }
     }
 }

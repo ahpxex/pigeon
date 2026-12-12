@@ -147,20 +147,14 @@ enum TerminalLinkMenu {
     }
 
     private static func chooseApp(for target: TerminalLink.FileTarget) {
-        let panel = NSOpenPanel()
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.allowedContentTypes = [.application]
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Open"
-        panel.message = "Choose an application to open \(target.url.lastPathComponent)"
-        guard panel.runModal() == .OK, let app = panel.url else { return }
+        guard let app = OpenWith.chooseApplication(toOpen: target.url) else { return }
         open(target, with: app)
     }
 
     /// Opens the target with `app`; VS Code gets the line/column too.
     private static func open(_ target: TerminalLink.FileTarget, with app: URL) {
         let url = VSCode.isVSCode(app) ? VSCode.gotoURL(for: target) ?? target.url : target.url
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        OpenWith.open(url, with: app)
     }
 
     /// ":12:4" / ":12" for a target with a location.
