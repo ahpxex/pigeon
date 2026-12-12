@@ -1,125 +1,157 @@
-#!/bin/zsh
-# Drive a running Pigeon instance through its debug driver server.
-#
-#   scripts/pigeonctl launch            # build products path, starts with driver on
-#   scripts/pigeonctl state             # tab list + window info (JSON)
-#   scripts/pigeonctl new-tab
-#   scripts/pigeonctl select <tab-id>
-#   scripts/pigeonctl close <tab-id>
-#   scripts/pigeonctl type 'ls -la'     # types text (no newline)
-#   scripts/pigeonctl run 'ls -la'      # types text + enter
-#   scripts/pigeonctl text              # dump selected tab's screen text
-#   scripts/pigeonctl search 'term'     # open find + query; search next|prev|close
-#   scripts/pigeonctl browse <root> [preview] # open file browser, optionally select file
-#   scripts/pigeonctl history           # toggle agent message history
-#   scripts/pigeonctl screenshot out.png
-#   scripts/pigeonctl quit
-set -e
+#!/usr/bin/env bun
+// Drive the dev Pigeon instance through its debug driver server
+// (Automation/DriverServer.swift, localhost, PIGEON_DRIVER_PORT).
+//
+// Only ever the dev build: it is found and stopped by its executable
+// path, never by name — the production Pigeon shares the process name
+// and routinely runs alongside; it must never be touched.
+//
+// Arguments become JSON values here, never pasted into JSON text, so
+// names and text with quotes or backslashes go through as written. A
+// driver error prints its message and exits 1.
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PORT="${PIGEON_DRIVER_PORT:-8790}"
-BASE="http://127.0.0.1:$PORT"
-APP="$ROOT/build/Build/Products/Debug/Pigeon.app"
-# The dev build only. Match by executable path, never by name: the
-# production Pigeon (dev.ahpx.pigeon, /Applications) shares the process
-# name and routinely runs alongside — it must never be touched.
-DEV_BIN="$APP/Contents/MacOS/Pigeon"
+import { $ } from "bun";
+import { join } from "path";
 
-case "$1" in
-  launch)
-    if pgrep -qf "$DEV_BIN"; then
-      echo "Pigeon Dev already running (scripts/pigeonctl quit to stop)" >&2
-      exit 1
-    fi
-    # Must go through LaunchServices (open): a directly exec'd binary from
-    # a background shell comes up headless (no window server session for
-    # SwiftUI scenes). --env scopes the driver port to this instance only
-    # (the old launchctl setenv was user-global and could leak into a
-    # production Pigeon launched in the same window).
-    open --env "PIGEON_DRIVER_PORT=$PORT" "$APP"
-    for _ in {1..50}; do
-      if curl -sf "$BASE/state" >/dev/null 2>&1; then
-        echo "ready on $BASE"
-        exit 0
-      fi
-      sleep 0.2
-    done
-    echo "driver did not come up on $BASE" >&2
-    exit 1
-    ;;
-  state)      curl -sf "$BASE/state" ;;
-  new-window) curl -sf -X POST "$BASE/windows/new" ;;
-  select-window) curl -sf -X POST --data "{\"windowNumber\":$2}" "$BASE/windows/select" ;;
-  new-tab)    curl -sf -X POST "$BASE/tabs/new" ;;
-  select)     curl -sf -X POST --data "{\"id\":\"$2\"}" "$BASE/tabs/select" ;;
-  close)      curl -sf -X POST --data "{\"id\":\"$2\"}" "$BASE/tabs/close" ;;
-  move)       curl -sf -X POST --data "{\"id\":\"$2\",\"index\":$3}" "$BASE/tabs/move" ;;
-  rename)     curl -sf -X POST --data "{\"id\":\"$2\",\"title\":\"$3\"}" "$BASE/tabs/rename" ;;
-  summarize)  curl -sf -X POST --data "{\"id\":\"$2\"}" "$BASE/tabs/summarize" ;;
-  icon)       curl -sf -X POST --data "{\"id\":\"$2\",\"icon\":\"$3\"}" "$BASE/tabs/icon" ;;
-  group-new)  curl -sf -X POST --data "{\"name\":\"$2\"}" "$BASE/groups/new" ;;
-  group-expand) curl -sf -X POST --data "{\"id\":\"$2\",\"expanded\":$3}" "$BASE/groups/expand" ;;
-  group-assign)
-    if [ "$3" = "none" ]; then
-      curl -sf -X POST --data "{\"tabId\":\"$2\",\"groupId\":null}" "$BASE/groups/assign"
-    else
-      curl -sf -X POST --data "{\"tabId\":\"$2\",\"groupId\":\"$3\"}" "$BASE/groups/assign"
-    fi
-    ;;
-  type)       printf '%s' "$2" | curl -sf -X POST --data-binary @- "$BASE/input/text" ;;
-  key)        curl -sf -X POST --data "{\"key\":\"$2\"}" "$BASE/input/key" ;;
-  run)
-    printf '%s' "$2" | curl -sf -X POST --data-binary @- "$BASE/input/text" >/dev/null
-    curl -sf -X POST --data '{"key":"enter"}' "$BASE/input/key"
-    ;;
-  text)       curl -sf "$BASE/text" ;;
-  sidebar)
-    case "$2" in
-      "")        curl -sf "$BASE/sidebar" ;;
-      show)      curl -sf -X POST --data '{"collapsed":false}' "$BASE/sidebar" ;;
-      hide)      curl -sf -X POST --data '{"collapsed":true}' "$BASE/sidebar" ;;
-      *)         curl -sf -X POST --data "{\"width\":$2}" "$BASE/sidebar" ;;
-    esac
-    ;;
-  screenshot)
-    out="${2:-pigeon.png}"
-    win=$(curl -sf "$BASE/state" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["windowNumber"])')
-    screencapture -x -o -l "$win" "$out"
-    echo "$out"
-    ;;
-  settings)
-    if [ -z "$2" ]; then
-      curl -sf "$BASE/settings"
-    else
-      curl -sf -X POST --data "$2" "$BASE/settings"
-    fi
-    ;;
-  search)
-    case "$2" in
-      "")     curl -sf "$BASE/search" ;;
-      next)   curl -sf -X POST "$BASE/search/next" ;;
-      prev)   curl -sf -X POST "$BASE/search/prev" ;;
-      close)  curl -sf -X POST "$BASE/search/close" ;;
-      *)      curl -sf -X POST --data "{\"query\":$(printf '%s' "$2" | /usr/bin/python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')}" "$BASE/search" ;;
-    esac
-    ;;
-  browse)
-    payload=$(printf '%s\n%s' "$2" "${3:-}" | /usr/bin/python3 -c '
-import json, sys
-root, preview = sys.stdin.read().split("\n", 1)
-body = {"root": root}
-if preview:
-    body["preview"] = preview
-print(json.dumps(body))
-')
-    curl -sf -X POST --data "$payload" "$BASE/browser/open"
-    ;;
-  history)     curl -sf -X POST "$BASE/history/toggle" ;;
-  reload-config) curl -sf -X POST "$BASE/config/reload" ;;
-  quit)       pkill -f "$DEV_BIN" ;;
-  *)
-    sed -n '2,15p' "$0" >&2
-    exit 1
-    ;;
-esac
-echo ""
+const USAGE = `usage: scripts/pigeonctl <command> [args]
+
+  launch                        start Pigeon Dev with the driver on
+  quit                          stop Pigeon Dev (never the production app)
+  state                         windows, tabs, groups (JSON)
+  new-window | select-window <windowNumber>
+  new-tab | select <tab-id> | close <tab-id>
+  move <tab-id> <index>         reorder within the sidebar
+  rename <tab-id> [title]       custom title; empty restores the shell's
+  summarize <tab-id>            AI title now (as "Summarize Title")
+  icon <tab-id> <code>
+  group-new <name> | group-expand <group-id> true|false
+  group-assign <tab-id> <group-id>|none
+  type <text>                   paste text (no newline)
+  run <command>                 text + Enter
+  key <name>                    enter, escape, tab, up, ctrl-c, cmd-w, …
+  text                          selected tab's screen text
+  sidebar [show|hide|<width>]
+  search [<term>|next|prev|close]
+  browse <root> [preview-file]  file browser
+  history                       toggle the agent message history
+  settings [<json>]             read or change app settings
+  reload-config
+  screenshot [out.png]`;
+
+const PORT = process.env.PIGEON_DRIVER_PORT ?? "8790";
+const BASE = `http://127.0.0.1:${PORT}`;
+const ROOT = join(import.meta.dir, "..");
+const APP = join(ROOT, "build/Build/Products/Debug/Pigeon.app");
+const DEV_BIN = join(APP, "Contents/MacOS/Pigeon");
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method,
+      body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+    });
+  } catch {
+    fail(`Pigeon Dev's driver isn't reachable on ${BASE} — scripts/pigeonctl launch`);
+  }
+  const text = await response.text();
+  if (!response.ok) fail(`${method} ${path}: HTTP ${response.status} ${text}`.trim());
+  return text;
+}
+
+const [command, ...args] = process.argv.slice(2);
+const need = (count: number) => {
+  if (args.length < count) fail(USAGE);
+};
+const print = (text: string) => console.log(text);
+const get = async (path: string) => print(await call("GET", path));
+const post = async (path: string, body?: unknown) => print(await call("POST", path, body));
+
+async function devRunning(): Promise<boolean> {
+  return (await $`pgrep -qf ${DEV_BIN}`.nothrow().quiet()).exitCode === 0;
+}
+
+switch (command) {
+  case "launch": {
+    if (await devRunning()) fail("Pigeon Dev already running (scripts/pigeonctl quit to stop)");
+    // Through LaunchServices: a binary exec'd from a background shell
+    // comes up headless. --env scopes the driver port to this instance
+    // (a user-global launchctl setenv would leak into production).
+    await $`open --env ${`PIGEON_DRIVER_PORT=${PORT}`} ${APP}`;
+    for (let i = 0; i < 50; i++) {
+      const up = await fetch(`${BASE}/state`).then((r) => r.ok, () => false);
+      if (up) {
+        print(`ready on ${BASE}`);
+        process.exit(0);
+      }
+      await Bun.sleep(200);
+    }
+    fail(`driver did not come up on ${BASE}`);
+  }
+  case "quit":
+    await $`pkill -f ${DEV_BIN}`.nothrow().quiet();
+    break;
+  case "state": await get("/state"); break;
+  case "new-window": await post("/windows/new"); break;
+  case "select-window": need(1); await post("/windows/select", { windowNumber: Number(args[0]) }); break;
+  case "new-tab": await post("/tabs/new"); break;
+  case "select": need(1); await post("/tabs/select", { id: args[0] }); break;
+  case "close": need(1); await post("/tabs/close", { id: args[0] }); break;
+  case "move": need(2); await post("/tabs/move", { id: args[0], index: Number(args[1]) }); break;
+  case "rename": need(1); await post("/tabs/rename", { id: args[0], title: args[1] ?? "" }); break;
+  case "summarize": need(1); await post("/tabs/summarize", { id: args[0] }); break;
+  case "icon": need(2); await post("/tabs/icon", { id: args[0], icon: args[1] }); break;
+  case "group-new": need(1); await post("/groups/new", { name: args[0] }); break;
+  case "group-expand":
+    need(2);
+    await post("/groups/expand", { id: args[0], expanded: args[1] === "true" });
+    break;
+  case "group-assign":
+    need(2);
+    await post("/groups/assign", { tabId: args[0], groupId: args[1] === "none" ? null : args[1] });
+    break;
+  case "type": need(1); await post("/input/text", args[0]); break;
+  case "run":
+    need(1);
+    await call("POST", "/input/text", args[0]);
+    await post("/input/key", { key: "enter" });
+    break;
+  case "key": need(1); await post("/input/key", { key: args[0] }); break;
+  case "text": await get("/text"); break;
+  case "sidebar":
+    if (!args[0]) await get("/sidebar");
+    else if (args[0] === "show") await post("/sidebar", { collapsed: false });
+    else if (args[0] === "hide") await post("/sidebar", { collapsed: true });
+    else await post("/sidebar", { width: Number(args[0]) });
+    break;
+  case "search":
+    if (!args[0]) await get("/search");
+    else if (["next", "prev", "close"].includes(args[0])) await post(`/search/${args[0]}`);
+    else await post("/search", { query: args[0] });
+    break;
+  case "browse":
+    need(1);
+    await post("/browser/open", args[1] ? { root: args[0], preview: args[1] } : { root: args[0] });
+    break;
+  case "history": await post("/history/toggle"); break;
+  case "settings":
+    if (!args[0]) await get("/settings");
+    else await post("/settings", args[0]);
+    break;
+  case "reload-config": await post("/config/reload"); break;
+  case "screenshot": {
+    const out = args[0] ?? "pigeon.png";
+    const state = JSON.parse(await call("GET", "/state"));
+    if (typeof state.windowNumber !== "number") fail("no window to capture");
+    await $`screencapture -x -o -l ${String(state.windowNumber)} ${out}`;
+    print(out);
+    break;
+  }
+  default:
+    fail(USAGE);
+}
