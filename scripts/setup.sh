@@ -13,10 +13,13 @@ if [ "${PIGEON_USE_PROXY:-0}" = "1" ]; then
   export no_proxy=localhost,127.0.0.1,::1
 fi
 
+# Pinned versions (GHOSTTY_TAG, ZIG_VERSION, ZIG).
+. "$ROOT/scripts/toolchain.env"
+ZIG_SERIES="${ZIG_VERSION%.*}"
+
 # Toolchain checks
-ZIG=/opt/homebrew/opt/zig/bin/zig
-if [ ! -x "$ZIG" ] || [ "$("$ZIG" version | cut -d. -f1-2)" != "0.17" ]; then
-  echo "zig 0.17.x missing: brew install zig (ghostty v1.4.0 requires 0.17)" >&2
+if [ ! -x "$ZIG" ] || [ "$("$ZIG" version | cut -d. -f1-2)" != "$ZIG_SERIES" ]; then
+  echo "zig $ZIG_SERIES.x missing at $ZIG: brew install zig (ghostty $GHOSTTY_TAG requires $ZIG_SERIES)" >&2
   exit 1
 fi
 if ! command -v xcodegen >/dev/null; then
@@ -29,10 +32,17 @@ if ! xcrun -sdk macosx -f metal >/dev/null 2>&1; then
 fi
 
 # Ghostty source, pinned to the release Pigeon builds against.
-GHOSTTY_TAG=v1.4.0
 if [ ! -d "$ROOT/vendor/ghostty" ]; then
   git clone --depth 1 --branch "$GHOSTTY_TAG" \
     https://github.com/ghostty-org/ghostty.git "$ROOT/vendor/ghostty"
+fi
+# An existing checkout at another tag (left over from before an upgrade)
+# would build the wrong Ghostty against headers Pigeon doesn't expect.
+CHECKED_OUT="$(git -C "$ROOT/vendor/ghostty" describe --tags --exact-match HEAD 2>/dev/null || echo "an untagged commit")"
+if [ "$CHECKED_OUT" != "$GHOSTTY_TAG" ]; then
+  echo "vendor/ghostty is at $CHECKED_OUT, Pigeon needs $GHOSTTY_TAG." >&2
+  echo "vendor/ is generated: remove vendor/ghostty and run scripts/setup.sh again." >&2
+  exit 1
 fi
 
 # Pigeon-local patches (config isolation, see patches/*.patch).

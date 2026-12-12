@@ -52,24 +52,25 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - name: Install zig 0.17 (Ghostty v1.4.0 toolchain)
+      - name: Install pinned zig (scripts/toolchain.env) and xcodegen
         run: |
-          brew install zig xcodegen
-          echo "/opt/homebrew/opt/zig/bin" >> "$GITHUB_PATH"
+          # Exactly the version and bytes toolchain.env names — Homebrew's
+          # zig moves on to new minor versions Ghostty can't build with.
+          . scripts/toolchain.env
+          brew install xcodegen
+          TARBALL="zig-aarch64-macos-$ZIG_VERSION.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
+            "https://ziglang.org/download/$ZIG_VERSION/$TARBALL"
+          echo "$ZIG_MACOS_ARM64_SHA256  $RUNNER_TEMP/$TARBALL" | shasum -a 256 -c -
+          tar -xJf "$RUNNER_TEMP/$TARBALL" -C "$RUNNER_TEMP"
+          echo "ZIG=$RUNNER_TEMP/zig-aarch64-macos-$ZIG_VERSION/zig" >> "$GITHUB_ENV"
 
       - name: Build libghostty + deps, generate project
         run: |
-          # vendor/ is gitignored: clone ghostty at the pinned tag,
-          # apply patches, fetch deps, build the xcframework.
-          GHOSTTY_TAG=v1.4.0
-          git clone --depth 1 --branch "$GHOSTTY_TAG" \
-            https://github.com/ghostty-org/ghostty.git vendor/ghostty
-          for patch in patches/*.patch; do
-            git apply --directory=vendor/ghostty "$patch"
-          done
-          scripts/fetch-ghostty-deps.sh
-          scripts/build-ghostty.sh
-          xcodegen generate
+          # vendor/ is gitignored. Same script as a fresh local checkout:
+          # clone Ghostty at GHOSTTY_TAG, apply patches/, fetch deps,
+          # build the xcframework, generate the project.
+          scripts/setup.sh
 
       - name: Import Developer ID certificate
         env:

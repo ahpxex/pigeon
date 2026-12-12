@@ -12,7 +12,7 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ZIG=/opt/homebrew/opt/zig/bin/zig
+. "$ROOT/scripts/toolchain.env"
 export ZIG_GLOBAL_CACHE_DIR="$ROOT/vendor/zig-cache"
 
 TARGET="${1:-native}"
