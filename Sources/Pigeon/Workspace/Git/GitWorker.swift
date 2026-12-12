@@ -133,12 +133,34 @@ actor GitWorker {
     }
 
     /// A commit's diff against its first parent — the first file's
-    /// patch for now.
+    /// patch for now. A root commit has no parent: its first file shows
+    /// as added in full (libgit2's commit diff would compare the commit
+    /// with itself and come back empty).
     func patch(forCommit id: OID) throws -> Patch? {
         let repo = try openRepository()
         let commit = try repo.show(id: id) as Commit
-        guard let parent = (try? commit.parents)?.first else { return nil }
-        return try repo.diff(from: parent, to: commit).patches.first
+        if let parent = try commit.parents.first {
+            return try repo.diff(from: parent, to: commit).patches.first
+        }
+        guard let blob = try firstBlob(in: try commit.tree, repo: repo) else { return nil }
+        return try repo.patch(from: Blob?.none, to: blob)
+    }
+
+    /// The first file in a tree, depth first in tree order.
+    private func firstBlob(in tree: Tree, repo: Repository) throws -> Blob? {
+        for entry in tree.entries {
+            switch entry.type {
+            case .blob:
+                return try repo.show(id: entry.id) as Blob
+            case .tree:
+                if let blob = try firstBlob(in: try repo.show(id: entry.id) as Tree, repo: repo) {
+                    return blob
+                }
+            default:
+                continue
+            }
+        }
+        return nil
     }
 
     /// The patch for one side of a status entry, built from the right
