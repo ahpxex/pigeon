@@ -158,6 +158,15 @@ try {
     (await screen()).split("hello-e2e-42").length >= 3 ? true : undefined);
   check("send types the text and presses Enter (cat echoed it)", true);
 
+  // Message text is taken as given once it starts, flags included.
+  const flagged = await pigeon("send", shortID, "keep", "--force", "and", "--json", "as-text-77");
+  check("send passes --words in the message through", flagged.code === 0, flagged.out + flagged.err);
+  await until("flagged message echoed", async () =>
+    (await screen()).includes("keep --force and --json as-text-77") ? true : undefined);
+  const unknownFlag = await pigeon("sessions", "--bogus");
+  check("unknown options are refused, not ignored", unknownFlag.code !== 0
+    && (unknownFlag.out + unknownFlag.err).includes("unknown option '--bogus'"), unknownFlag.out + unknownFlag.err);
+
   await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "fix the build" }).output;
   check("busy → working", (await pigeonJSON("sessions")).sessions
     .find((s: any) => s.id === shortID)?.state === "working");
@@ -176,6 +185,15 @@ try {
   const kinds = events.events.filter((e: any) => e.session === shortID).map((e: any) => e.kind);
   check("events: started, working, finished", JSON.stringify(kinds) === '["started","working","finished"]',
     JSON.stringify(kinds));
+
+  // Replies are the model's words: shown with controls made visible.
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "colors" }).output;
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "plain \u001b]2;owned\u0007 \u001b[31mred",
+  }).output;
+  const shownText = (await pigeon("show", shortID)).out + (await pigeon("sessions")).out;
+  check("show and sessions never print live escapes", !shownText.includes("\u001b")
+    && shownText.includes("\\u{001B}[31mred"), JSON.stringify(shownText.slice(-200)));
 
   // Long-poll returns as soon as something happens.
   const cursor = (await pigeonJSON("events", "--since", "0", "--wait", "0")).cursor;
@@ -294,6 +312,20 @@ try {
   check("non-string description is shown, not dropped",
     odd.input.includes("rm -rf ~") && odd.description === null, odd.input);
   await pigeon("deny", odd.id);
+  await held.output;
+
+  // tool_input that isn't an object is shown whole, never as nothing.
+  held = fire("permission", "codex", { tool_name: "Bash", tool_input: "rm -rf ~/work" });
+  const bare = await until("bare input", async () => (await pigeonJSON("approvals")).approvals[0]);
+  check("non-object tool_input is shown", bare.input === "rm -rf ~/work", JSON.stringify(bare));
+  await pigeon("deny", bare.id);
+  await held.output;
+
+  // A single argv array keeps its element boundaries.
+  held = fire("permission", "codex", { tool_name: "Exec", tool_input: { argv: ["rm", "a b"] } });
+  const argv = await until("argv input", async () => (await pigeonJSON("approvals")).approvals[0]);
+  check("argv arrays keep their boundaries", argv.input === '["rm","a b"]', argv.input);
+  await pigeon("deny", argv.id);
   await held.output;
 
   // Banner path (driver resolves as the in-tab buttons do).
