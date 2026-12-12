@@ -210,7 +210,7 @@ enum ControlText {
     // MARK: Approvals
 
     static func approvalBlock(_ request: PermissionBroker.Request) -> String {
-        let tab = tab(surfaceID: request.surfaceID)
+        let tab = TabManager.tab(agentSurfaceID: request.surfaceID)
         var out = "\nApproval \(request.id) — \(agentName(request.source))"
         if let tab { out += " in [\(shortID(tab))] \(displayPath(tab.surfaceView.pwd))" }
         out += ", waiting since \(time(request.createdAt))\n"
@@ -229,7 +229,7 @@ enum ControlText {
     static func approvalJSON(_ request: PermissionBroker.Request) -> [String: Any] {
         [
             "id": request.id,
-            "session": tab(surfaceID: request.surfaceID).map(shortID) ?? NSNull(),
+            "session": TabManager.tab(agentSurfaceID: request.surfaceID).map(shortID) ?? NSNull(),
             "agent": request.source,
             "tool": request.tool,
             "input": request.input,
@@ -245,7 +245,7 @@ enum ControlText {
     static let eventTextLimit = 240
 
     static func eventLine(_ event: AgentSessions.Event) -> String {
-        let open = tab(surfaceID: event.surfaceID) != nil
+        let open = TabManager.tab(agentSurfaceID: event.surfaceID) != nil
         let id = event.session.map { "[\($0)\(open ? "" : ", tab closed")]" } ?? "[?]"
         let agent = agentName(event.source)
         let prefix = "#\(event.seq) \(time(event.at)) \(id) \(agent)"
@@ -287,9 +287,6 @@ enum ControlText {
 
     // MARK: Helpers
 
-    static func tab(surfaceID: String) -> TerminalTab? {
-        TabManager.all.flatMap(\.tabs).first { $0.surfaceView.agentSurfaceID == surfaceID }
-    }
 
     private static let isoFormatter = ISO8601DateFormatter()
 

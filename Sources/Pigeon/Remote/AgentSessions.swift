@@ -300,7 +300,7 @@ final class AgentSessions {
         lastSeq += 1
         return Event(
             seq: lastSeq, at: Date(), surfaceID: surfaceID,
-            session: ControlText.tab(surfaceID: surfaceID).map(ControlText.shortID),
+            session: TabManager.tab(agentSurfaceID: surfaceID).map(ControlText.shortID),
             source: sessions[surfaceID]?.source,
             kind: kind, text: text)
     }

@@ -125,6 +125,21 @@ final class TabManager: ObservableObject {
         all.first { $0.tab(owning: view) != nil }
     }
 
+    /// The tab whose surface carries this `PIGEON_SURFACE_ID` (what
+    /// hooks and the agent client report), with its window's manager.
+    static func owner(ofAgentSurface surfaceID: String) -> (TabManager, TerminalTab)? {
+        for manager in all {
+            if let tab = manager.tabs.first(where: { $0.surfaceView.agentSurfaceID == surfaceID }) {
+                return (manager, tab)
+            }
+        }
+        return nil
+    }
+
+    static func tab(agentSurfaceID surfaceID: String) -> TerminalTab? {
+        owner(ofAgentSurface: surfaceID)?.1
+    }
+
     /// The hosting window; wired up by WindowBridge once it exists.
     weak var window: NSWindow?
 

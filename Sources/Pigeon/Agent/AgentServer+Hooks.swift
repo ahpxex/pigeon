@@ -60,8 +60,7 @@ extension AgentServer {
         }
         Task { @MainActor in
             guard RemoteControl.shared.isEnabled,
-                  TabManager.all.flatMap(\.tabs)
-                      .contains(where: { $0.surfaceView.agentSurfaceID == surfaceID })
+                  TabManager.tab(agentSurfaceID: surfaceID) != nil
             else {
                 self.respond(connection, decision: .release)
                 return

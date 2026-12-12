@@ -176,18 +176,9 @@ final class AgentServer {
     /// here", small enough to keep requests fast and cheap.
     @MainActor
     private func screenContext(surfaceID: String?) -> String? {
-        guard let surfaceID,
-              let tab = TabManager.all.flatMap(\.tabs).first(where: {
-                  $0.surfaceView.agentSurfaceID == surfaceID
-              })
+        guard let surfaceID, let tab = TabManager.tab(agentSurfaceID: surfaceID)
         else { return nil }
-        var lines = tab.surfaceView.screenText()
-            .components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        lines = lines.suffix(60)
-        var text = lines.joined(separator: "\n")
-        if text.count > 6_000 { text = String(text.suffix(6_000)) }
+        let text = tab.surfaceView.screenTail(lines: 60, maxCharacters: 6_000)
         return text.isEmpty ? nil : text
     }
 

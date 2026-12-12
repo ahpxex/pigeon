@@ -79,12 +79,9 @@ final class TabActivityMonitor {
         let event = report.event
         let prompt = event == "busy" ? report.prompt : nil
         let source = report.source
-        guard let pair = TabManager.all
-            .flatMap({ manager in manager.tabs.map { (manager, $0) } })
-            .first(where: { $0.1.surfaceView.agentSurfaceID == surfaceID })
+        guard let (manager, tab) = TabManager.owner(ofAgentSurface: surfaceID)
         else { return false }
 
-        let (manager, tab) = pair
         let now = Date()
         var activity = activities[tab.id] ?? Activity()
         let wasBusy = activity.isBusy || tab.isBusy

@@ -235,11 +235,7 @@ struct ControlContext {
         guard let tab = resolveTab() else { return tabError() }
         guard let count = invocation.int("lines", default: 60, range: 1...500)
         else { return .fail(400, "--lines needs a number") }
-        var lines = tab.surfaceView.screenText()
-            .components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        let text = lines.suffix(count).joined(separator: "\n")
+        let text = tab.surfaceView.screenTail(lines: count)
         if invocation.json {
             return .ok(ControlText.json(["id": ControlText.shortID(tab), "text": text]))
         }

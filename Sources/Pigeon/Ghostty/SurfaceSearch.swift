@@ -32,10 +32,13 @@ extension Ghostty.SurfaceView {
         return SearchGrid(rows: Int(size.rows), cols: Int(size.columns))
     }
 
-    /// Dump screen-space rows [first...last] as text, one line per row
-    /// (rectangle selection). Returns nil when the range is outside the
-    /// screen (used to discover the total row count).
-    func readScreenRows(_ first: Int, _ last: Int, cols: Int) -> String? {
+    /// Dump screen-space rows [first...last] as text. A rectangle
+    /// selection gives one line per row; a plain one joins soft-wrapped
+    /// rows the way a copy would. Returns nil when the range is outside
+    /// the screen (used to discover the total row count).
+    func readScreenRows(
+        _ first: Int, _ last: Int, cols: Int, rectangle: Bool = true
+    ) -> String? {
         guard let surface, first >= 0, last >= first else { return nil }
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(
@@ -47,11 +50,34 @@ extension Ghostty.SurfaceView {
                 tag: GHOSTTY_POINT_SCREEN,
                 coord: GHOSTTY_POINT_COORD_EXACT,
                 x: UInt32(cols - 1), y: UInt32(last)),
-            rectangle: true)
+            rectangle: rectangle)
         guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
         guard let ptr = text.text else { return nil }
         return String(cString: ptr)
+    }
+
+    /// The last `lines` non-blank-trailing lines of the screen
+    /// (scrollback + viewport), right-trimmed, optionally capped to the
+    /// last `maxCharacters` characters. Reads only the rows it needs —
+    /// a full-scrollback dump costs megabytes on a long-lived tab.
+    func screenTail(lines count: Int, maxCharacters: Int? = nil) -> String {
+        guard count > 0, let grid = searchGrid() else { return "" }
+        let total = totalScreenRows(cols: grid.cols, viewportRows: grid.rows)
+        // Up to a screenful of blank rows can sit below the cursor; read
+        // that much extra so trimming them still leaves `count` lines.
+        let first = max(0, total - count - grid.rows)
+        guard let text = readScreenRows(first, total - 1, cols: grid.cols, rectangle: false)
+        else { return "" }
+        var lines = text.components(separatedBy: "\n").map { line in
+            line.lastIndex(where: { !$0.isWhitespace }).map { String(line[...$0]) } ?? ""
+        }
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        var tail = lines.suffix(count).joined(separator: "\n")
+        if let maxCharacters, tail.count > maxCharacters {
+            tail = String(tail.suffix(maxCharacters))
+        }
+        return tail
     }
 
     /// Dump the visible viewport, one line per row, plus the content

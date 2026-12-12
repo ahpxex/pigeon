@@ -223,14 +223,7 @@ final class TabTitleSummarizer {
     /// The hook-reported prompts are the primary signal, so a short tail
     /// is enough — and every line is paid for on each title request.
     private static func screenTail(of tab: TerminalTab) -> String {
-        var lines = tab.surfaceView.screenText()
-            .components(separatedBy: "\n")
-            .map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        lines = lines.suffix(20)
-        var text = lines.joined(separator: "\n")
-        if text.count > 2_000 { text = String(text.suffix(2_000)) }
-        return text
+        tab.surfaceView.screenTail(lines: 20, maxCharacters: 2_000)
     }
 
     private static func requestTitle(
