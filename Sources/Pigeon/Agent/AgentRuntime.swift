@@ -92,7 +92,7 @@ enum AgentRuntime {
                 return
             }
 
-            var completed: (text: String?, toolCalls: [ToolCallRequest])? = nil
+            var completed: (text: String?, toolCalls: [ToolCallRequest], finishReason: String?)? = nil
             let stream = ChatStreamClient.stream(.init(
                 baseURL: config.baseURL,
                 apiKey: config.apiKey,
@@ -104,11 +104,13 @@ enum AgentRuntime {
                 switch event {
                 case .textDelta(let piece):
                     continuation.yield(.textDelta(piece))
-                case .completed(let text, let toolCalls, _):
-                    completed = (text, toolCalls)
+                case .completed(let text, let toolCalls, let finishReason):
+                    completed = (text, toolCalls, finishReason)
                 case .failed(let message):
-                    let reason: StopReason = message == "aborted" ? .aborted : .error
-                    continuation.yield(.finished(reason, message: message))
+                    continuation.yield(.finished(.error, message: message))
+                    return
+                case .aborted:
+                    continuation.yield(.finished(.aborted, message: nil))
                     return
                 }
             }
@@ -116,6 +118,23 @@ enum AgentRuntime {
             guard let turn = completed else {
                 continuation.yield(.finished(.error, message: "stream ended without completion"))
                 return
+            }
+
+            // A turn the provider stopped early is not an answer to act on:
+            // cut-off tool calls may parse yet be incomplete (a pipeline
+            // missing its last stage), and the user should know the text
+            // ends mid-way.
+            switch turn.finishReason {
+            case "length":
+                continuation.yield(.finished(.error, message: turn.toolCalls.isEmpty
+                    ? "the answer was cut off at the model's output limit"
+                    : "the model's output limit cut off its tool call; nothing was run"))
+                return
+            case "content_filter":
+                continuation.yield(.finished(.error, message: "the provider's content filter stopped the answer"))
+                return
+            default:
+                break
             }
 
             if turn.toolCalls.isEmpty {

@@ -2646,5 +2646,70 @@
         "value": "planted repo ignored"
       }
     ]
+  },
+  {
+    "name": "in-stream-provider-error-surfaces",
+    "prompt": "eval stream error",
+    "turns": [
+      {
+        "text": "partial ",
+        "stream_error": "upstream overloaded"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "pigeon: provider error: upstream overloaded (502)"
+      }
+    ]
+  },
+  {
+    "name": "cut-off-tool-call-not-run",
+    "prompt": "eval cut off tool call",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "after.txt",
+              "content": "x\n"
+            }
+          }
+        ],
+        "finish_reason": "length"
+      }
+    ],
+    "expect": [
+      {
+        "type": "fixture_missing",
+        "value": "after.txt"
+      },
+      {
+        "type": "contains",
+        "value": "output limit cut off its tool call; nothing was run"
+      }
+    ]
+  },
+  {
+    "name": "cut-off-answer-is-flagged",
+    "prompt": "eval cut off answer",
+    "turns": [
+      {
+        "text": "the first half of an answer\n",
+        "finish_reason": "length"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "the first half of an answer"
+      },
+      {
+        "type": "contains",
+        "value": "cut off at the model's output limit"
+      }
+    ]
   }
 ]

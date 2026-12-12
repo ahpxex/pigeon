@@ -5,14 +5,16 @@ import Foundation
 /// protocol works (that's every custom provider Pigeon supports).
 ///
 /// Contract (borrowed from Pi's StreamFn): this NEVER throws. Request,
-/// network, and protocol failures are all encoded as a `.failed` event so
-/// consumers only ever handle one shape.
+/// network, and protocol failures are all encoded as a `.failed` event
+/// (cancellation as `.aborted`) so consumers only ever handle one shape.
 enum ChatStreamClient {
     enum Event {
         case textDelta(String)
         /// Terminal event: full accumulated assistant turn.
         case completed(text: String?, toolCalls: [ToolCallRequest], finishReason: String?)
         case failed(String)
+        /// The consuming task was cancelled (the user hit Ctrl+C).
+        case aborted
     }
 
     struct Request {
@@ -86,9 +88,16 @@ enum ChatStreamClient {
                 let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                 if payload == "[DONE]" { break }
                 guard let data = payload.data(using: .utf8),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let choice = (json["choices"] as? [[String: Any]])?.first
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 else { continue }
+                // Providers (OpenRouter, DeepSeek under load) report
+                // failures inside a 200 stream; skipping them ended the
+                // turn as an empty answer.
+                if let error = json["error"] {
+                    continuation.yield(.failed("provider error: \(streamErrorMessage(error))"))
+                    return
+                }
+                guard let choice = (json["choices"] as? [[String: Any]])?.first else { continue }
 
                 if let reason = choice["finish_reason"] as? String {
                     finishReason = reason
@@ -122,10 +131,25 @@ enum ChatStreamClient {
                 text: sawText ? text : nil,
                 toolCalls: toolCalls,
                 finishReason: finishReason))
-        } catch is CancellationError {
-            continuation.yield(.failed("aborted"))
         } catch {
-            continuation.yield(.failed(error.localizedDescription))
+            // Task cancellation surfaces from URLSession as
+            // URLError.cancelled, not CancellationError.
+            if Task.isCancelled || error is CancellationError
+                || (error as? URLError)?.code == .cancelled {
+                continuation.yield(.aborted)
+            } else {
+                continuation.yield(.failed(error.localizedDescription))
+            }
         }
+    }
+
+    /// `{"error": {"message": …, "code": …}}` or a bare string.
+    private static func streamErrorMessage(_ error: Any) -> String {
+        if let object = error as? [String: Any] {
+            let message = object["message"] as? String ?? "unknown error"
+            if let code = object["code"] { return "\(message) (\(code))" }
+            return message
+        }
+        return (error as? String) ?? String(describing: error)
     }
 }

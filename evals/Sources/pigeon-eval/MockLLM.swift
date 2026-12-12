@@ -76,6 +76,15 @@ final class MockLLM {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
 
+        // `stream_error`: the provider reports a failure inside the 200
+        // stream, the way OpenRouter does.
+        if let message = turn["stream_error"] as? String {
+            sse(["error": ["message": message, "code": 502]])
+            MockHTTPServer.sendChunk(connection, "data: [DONE]\n\n")
+            MockHTTPServer.finishChunked(connection)
+            return
+        }
+
         let calls = turn["tool_calls"] as? [[String: Any]] ?? []
         for (callIndex, call) in calls.enumerated() {
             // `raw_arguments` sends the string verbatim — for malformed or
@@ -95,7 +104,8 @@ final class MockLLM {
             ])
         }
 
-        delta([:], finish: calls.isEmpty ? "stop" : "tool_calls")
+        // `finish_reason` overrides the natural one ("length" = cut off).
+        delta([:], finish: turn["finish_reason"] as? String ?? (calls.isEmpty ? "stop" : "tool_calls"))
         MockHTTPServer.sendChunk(connection, "data: [DONE]\n\n")
         MockHTTPServer.finishChunked(connection)
     }
