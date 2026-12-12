@@ -3037,5 +3037,248 @@
         "value": "status checked"
       }
     ]
+  },
+  {
+    "name": "cp-hidden-name-into-directory-confirms",
+    "prompt": "eval cp hidden name into directory confirms",
+    "fixture": {
+      "src/.envrc": "export X=1\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "src/.envrc",
+                  "."
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": ".envrc"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "mv-directory-carrying-git-confirms",
+    "prompt": "eval mv directory carrying git confirms",
+    "fixture": {
+      "pkg/.git/config": "x\n",
+      "pkg/a.txt": "a\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "pkg/a.txt"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-recursive-carrying-hidden-confirms",
+    "prompt": "eval cp recursive carrying hidden confirms",
+    "fixture": {
+      "pkg/.envrc": "x\n",
+      "out/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-R",
+                  "pkg",
+                  "out"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "out/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "ln-hidden-name-into-directory-confirms",
+    "prompt": "eval ln hidden name into directory confirms",
+    "fixture": {
+      "src/.envrc": "x\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "ln",
+                  "-s",
+                  "../src/.envrc",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/.envrc"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-visible-file-into-directory-runs",
+    "prompt": "eval cp visible file into directory runs",
+    "fixture": {
+      "src/a.txt": "a\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "src/a.txt",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "sub/a.txt",
+        "contains": "a"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
   }
 ]
