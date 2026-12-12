@@ -14,7 +14,12 @@
 # the top-level directory stripped, keyed by the hash names listed in
 # build.zig.zon.json — which is also exactly what upstream's zon2nix
 # vendoring does.
-set -e
+#
+# Interrupted runs are safe to repeat: every download, clone and package
+# is assembled under a ".partial" name and moved into place only when
+# complete, so nothing half-done is ever mistaken for finished.
+set -eu
+set -o pipefail
 
 # Local proxy (only on the dev machine; export PIGEON_USE_PROXY=1 there).
 if [ "${PIGEON_USE_PROXY:-0}" = "1" ]; then
@@ -58,13 +63,29 @@ $keep"
   done
 }
 
-python3 - "$GHOSTTY/build.zig.zon.json" <<'EOF' | while IFS=$'\t' read -r key url; do
-import json, sys
-for k, v in json.load(open(sys.argv[1])).items():
-    print(f"{k}\t{v['url']}")
-EOF
+# "<hash>\t<url>" per dependency, from the flat dependency graph. JXA
+# (JavaScript for Automation) ships with macOS — no extra runtime.
+deps="$(/usr/bin/osascript -l JavaScript - "$GHOSTTY/build.zig.zon.json" <<'JS'
+function run(argv) {
+  ObjC.import("Foundation");
+  const text = $.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
+  if (text.isNil()) throw new Error("can't read " + argv[0]);
+  const deps = JSON.parse(text.js);
+  return Object.keys(deps).map((key) => {
+    if (!deps[key].url) throw new Error("no url for " + key);
+    return key + "\t" + deps[key].url;
+  }).join("\n");
+}
+JS
+)"
+[ -n "$deps" ] || { echo "no dependencies listed in build.zig.zon.json" >&2; exit 1; }
+
+for line in "${(@f)deps}"; do
+  key="${line%%$'\t'*}"
+  url="${line#*$'\t'}"
   dest="$PKGDIR/$key"
   if [ -d "$dest" ]; then continue; fi
+  rm -rf "$dest.partial"
 
   case "$url" in
     git+*)
@@ -77,20 +98,23 @@ EOF
       name="$(basename "$repo")-$commit"
       src="$DL/$name"
       if [ ! -d "$src" ]; then
-        git init -q "$src"
-        git -C "$src" remote add origin "$repo"
-        git -C "$src" fetch -q --depth 1 origin "$commit"
-        git -C "$src" checkout -q FETCH_HEAD
-        rm -rf "$src/.git"
+        rm -rf "$src.partial"
+        git init -q "$src.partial"
+        git -C "$src.partial" remote add origin "$repo"
+        git -C "$src.partial" fetch -q --depth 1 origin "$commit"
+        git -C "$src.partial" checkout -q FETCH_HEAD
+        rm -rf "$src.partial/.git"
+        mv "$src.partial" "$src"
       fi
       echo "dep(git): $key <- $name"
-      copy_tree "$src" "$dest"
+      copy_tree "$src" "$dest.partial"
       ;;
     *)
       file="$DL/$(basename "$url")"
       if [ ! -s "$file" ]; then
         echo "download: $url"
-        curl -fsSL --retry 3 --max-time 300 -o "$file" "$url"
+        curl -fsSL --retry 3 --max-time 300 -o "$file.partial" "$url"
+        mv "$file.partial" "$file"
       fi
       echo "dep(tar): $key"
       # Most tarballs wrap contents in a single top-level directory;
@@ -99,14 +123,15 @@ EOF
       tar -xf "$file" -C "$tmp"
       entries=("$tmp"/*(D))
       if [ ${#entries[@]} -eq 1 ] && [ -d "${entries[1]}" ]; then
-        copy_tree "${entries[1]}" "$dest"
+        copy_tree "${entries[1]}" "$dest.partial"
       else
-        copy_tree "$tmp" "$dest"
+        copy_tree "$tmp" "$dest.partial"
       fi
       rm -rf "$tmp"
       ;;
   esac
-  filter_paths "$dest"
+  filter_paths "$dest.partial"
+  mv "$dest.partial" "$dest"
 done
 
 echo "ALL DEPS FETCHED OK"
