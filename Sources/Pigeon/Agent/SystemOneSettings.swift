@@ -46,6 +46,9 @@ final class SystemOneSettings: ObservableObject {
 
     private let defaults = UserDefaults.standard
 
+    /// Why the last key change couldn't be saved; nil once one succeeds.
+    @Published var credentialsError: String?
+
     private init() {
         model = defaults.string(forKey: "systemOneModel") ?? Self.defaultModel
         models = defaults.stringArray(forKey: "systemOneModels") ?? []
@@ -56,10 +59,15 @@ final class SystemOneSettings: ObservableObject {
         set {
             // Pasted keys routinely carry a trailing newline or spaces.
             let key = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.isEmpty {
-                CredentialsStore.delete(account: Self.credentialsAccount)
-            } else {
-                CredentialsStore.write(account: Self.credentialsAccount, value: key)
+            do {
+                if key.isEmpty {
+                    try CredentialsStore.delete(account: Self.credentialsAccount)
+                } else {
+                    try CredentialsStore.write(account: Self.credentialsAccount, value: key)
+                }
+                credentialsError = nil
+            } catch {
+                credentialsError = error.localizedDescription
             }
             objectWillChange.send()
         }

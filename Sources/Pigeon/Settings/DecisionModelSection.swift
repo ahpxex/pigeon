@@ -23,6 +23,11 @@ struct DecisionModelSection: View {
                         scheduleFetch()
                     }
                 }
+            if let error = settings.credentialsError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
 
             HStack {
                 if settings.models.isEmpty {

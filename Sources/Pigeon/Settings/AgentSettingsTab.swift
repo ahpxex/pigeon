@@ -72,6 +72,11 @@ private struct ProviderSection: View {
                         scheduleAutoFetch()
                     }
                 }
+            if let error = agent.credentialsError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
 
             HStack {
                 if provider.models.isEmpty {

@@ -574,7 +574,11 @@ final class DriverServer {
                 agent.setAPIKey(key, for: provider)
             }
             agent.defaultProviderID = provider.id
-            return LocalHTTP.Response(json: ["id": provider.id.uuidString, "agentPort": Int(AgentServer.shared.port)])
+            return LocalHTTP.Response(json: [
+                "id": provider.id.uuidString,
+                "agentPort": Int(AgentServer.shared.port),
+                "credentialsError": agent.credentialsError ?? NSNull(),
+            ])
 
         case ("GET", "/agent/info"):
             // Eval/automation hook: where the agent endpoint lives, the

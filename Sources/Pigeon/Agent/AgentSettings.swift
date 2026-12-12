@@ -96,9 +96,15 @@ final class AgentSettings: ObservableObject {
         for canonical in Self.builtins {
             if let index = loaded.firstIndex(where: { $0.isBuiltin && $0.name == canonical.name }) {
                 if loaded[index].id != canonical.id {
-                    CredentialsStore.move(
-                        from: loaded[index].id.uuidString,
-                        to: canonical.id.uuidString)
+                    do {
+                        try CredentialsStore.move(
+                            from: loaded[index].id.uuidString,
+                            to: canonical.id.uuidString)
+                    } catch {
+                        // The key stays under the old id; the user re-enters it.
+                        Ghostty.logger.error(
+                            "credentials: couldn't move \(canonical.name)'s key: \(error.localizedDescription)")
+                    }
                     loaded[index].id = canonical.id
                 }
             } else {
@@ -143,7 +149,12 @@ final class AgentSettings: ObservableObject {
 
     func remove(_ provider: AgentProvider) {
         guard !provider.isBuiltin else { return }
-        CredentialsStore.delete(account: provider.id.uuidString)
+        do {
+            try CredentialsStore.delete(account: provider.id.uuidString)
+            credentialsError = nil
+        } catch {
+            credentialsError = error.localizedDescription
+        }
         providers.removeAll { $0.id == provider.id }
         if defaultProviderID == provider.id {
             defaultProviderID = providers.first?.id
@@ -165,12 +176,21 @@ final class AgentSettings: ObservableObject {
         // Pasted keys routinely carry a trailing newline or spaces, which
         // turn into baffling 401s.
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty {
-            CredentialsStore.delete(account: provider.id.uuidString)
-        } else {
-            CredentialsStore.write(account: provider.id.uuidString, value: key)
+        do {
+            if key.isEmpty {
+                try CredentialsStore.delete(account: provider.id.uuidString)
+            } else {
+                try CredentialsStore.write(account: provider.id.uuidString, value: key)
+            }
+            credentialsError = nil
+        } catch {
+            credentialsError = error.localizedDescription
         }
     }
+
+    /// Why the last key change couldn't be saved, shown under the key
+    /// field; nil once a save succeeds.
+    @Published var credentialsError: String?
 
     // MARK: Model discovery
 
