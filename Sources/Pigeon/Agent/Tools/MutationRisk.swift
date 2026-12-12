@@ -31,7 +31,9 @@ enum MutationRisk {
                 guard let paths = GitPolicy.clonePaths(invocation.arguments, cwd: cwd) else {
                     return "writes to a location that couldn't be determined"
                 }
-                return paths.lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
+                return paths.lazy.compactMap {
+                    placementReason(for: $0, cwd: cwd, landsDirectory: true)
+                }.first
             case "mv":
                 let paths = operands(invocation.arguments)
                 guard paths.count >= 2 else { return nil }
@@ -68,8 +70,12 @@ enum MutationRisk {
 
     /// Why writing `path` needs confirmation regardless of what is
     /// there: it lands outside the working directory or somewhere that
-    /// gets executed or read as configuration.
-    static func placementReason(for raw: String, cwd: String, expandTilde: Bool = false) -> String? {
+    /// gets executed or read as configuration. `landsDirectory`: the
+    /// write creates a directory there (clone, a moved or copied
+    /// directory), which no inert name excuses.
+    static func placementReason(
+        for raw: String, cwd: String, expandTilde: Bool = false, landsDirectory: Bool = false
+    ) -> String? {
         // All three go through the same physical resolution (symlinks,
         // true case), so plain prefix comparison is exact.
         let target = resolved(raw, cwd: cwd, expandTilde: expandTilde)
@@ -82,10 +88,32 @@ enum MutationRisk {
         guard let relative = relativePath(target, under: base) else {
             return "writes outside the working directory (\(abbreviated(target)))"
         }
-        if relative.split(separator: "/").contains(where: { $0.hasPrefix(".") }) {
+        let components = relative.split(separator: "/").map(String.init)
+        if let hidden = components.firstIndex(where: { $0.hasPrefix(".") }),
+           !(hidden == components.count - 1 && !landsDirectory
+             && isInertFile(named: components[hidden], at: target, following: false)) {
             return "writes to a hidden path (\(relative)) — dotfiles and .git can run code"
         }
         return nil
+    }
+
+    /// Hidden names that nothing executes or reads as configuration:
+    /// Finder's per-folder view state, its localization marker, and the
+    /// empty placeholders that keep a directory in git. Exact names only
+    /// — `.gitignore`, `.gitattributes`, `.envrc` and every rc file are
+    /// read by something and stay hidden writes.
+    static let inertHiddenFileNames: Set<String> = [".DS_Store", ".localized", ".gitkeep", ".keep"]
+
+    /// Whether `name` at `path` is an inert file: an exempt name, and
+    /// whatever already exists there is a regular file (a directory or
+    /// symlink with that name is not exempt). Nothing there yet: the
+    /// write creates the file. `following`: judge what a symlink points
+    /// at (cp -L copies the target as a plain file).
+    private static func isInertFile(named name: String, at path: String, following: Bool) -> Bool {
+        guard inertHiddenFileNames.contains(name) else { return false }
+        var info = stat()
+        let found = following ? stat(path, &info) : lstat(path, &info)
+        return found != 0 || info.st_mode & S_IFMT == S_IFREG
     }
 
     // MARK: mv / cp / ln
@@ -178,28 +206,31 @@ enum MutationRisk {
     private static func transferReason(
         sources: [String], destination: String, carrying: TreeWalk?, cwd: String
     ) -> String? {
-        if let placement = placementReason(for: destination, cwd: cwd) { return placement }
-        var isDirectory: ObjCBool = false
-        let intoDirectory = sources.count > 1
-            || (FileManager.default.fileExists(
-                    atPath: resolved(destination, cwd: cwd), isDirectory: &isDirectory)
-                && isDirectory.boolValue)
+        // The operands are resolved through symlinks: a link to a
+        // directory is checked as that directory, which covers cp -H and
+        // at worst over-asks for mv of the link itself.
+        func isDirectory(_ path: String) -> Bool {
+            var flag: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &flag) && flag.boolValue
+        }
+        let intoDirectory = sources.count > 1 || isDirectory(resolved(destination, cwd: cwd))
+        // Not into a directory means one source, landing at the operand.
+        if let placement = placementReason(
+            for: destination, cwd: cwd,
+            landsDirectory: intoDirectory || sources.contains { isDirectory(resolved($0, cwd: cwd)) }) {
+            return placement
+        }
         for source in sources {
             let name = (source as NSString).lastPathComponent
+            let sourcePath = resolved(source, cwd: cwd)
+            let sourceIsDirectory = isDirectory(sourcePath)
             if intoDirectory,
                let placement = placementReason(
-                   for: (destination as NSString).appendingPathComponent(name), cwd: cwd) {
+                   for: (destination as NSString).appendingPathComponent(name), cwd: cwd,
+                   landsDirectory: sourceIsDirectory) {
                 return placement
             }
-            guard let walk = carrying else { continue }
-            // The operand itself is resolved through symlinks: a link to
-            // a directory is checked as that directory, which covers
-            // cp -H and at worst over-asks for mv of the link itself.
-            let sourcePath = resolved(source, cwd: cwd)
-            var sourceIsDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: sourcePath, isDirectory: &sourceIsDirectory),
-                  sourceIsDirectory.boolValue
-            else { continue }
+            guard let walk = carrying, sourceIsDirectory else { continue }
             switch scanForHidden(in: sourcePath, walk: walk) {
             case .clean:
                 continue
@@ -215,7 +246,8 @@ enum MutationRisk {
     private enum TreeScan { case clean, hidden(String), unknown(String) }
 
     /// The first hidden entry (relative path) in a directory tree as the
-    /// copy will see it. Anything that stops the scan from seeing the
+    /// copy will see it; inert files (`.DS_Store`…) are skipped, and the
+    /// scan goes on past them. Anything that stops the scan from seeing the
     /// whole tree — an unreadable directory, more entries than the cap —
     /// is `.unknown`, so the caller asks rather than calling it clean.
     /// Following symlinks, a directory reached twice (a loop, or two
@@ -237,13 +269,20 @@ enum MutationRisk {
             }
             for name in names {
                 let child = relative.isEmpty ? name : relative + "/" + name
-                if name.hasPrefix(".") { return .hidden(child) }
+                let path = root + "/" + child
+                let following = walk == .followingSymlinks
+                if name.hasPrefix(".") {
+                    var entry = stat()
+                    let exists = (following ? stat(path, &entry) : lstat(path, &entry)) == 0
+                    guard exists, isInertFile(named: name, at: path, following: following) else {
+                        return .hidden(child)
+                    }
+                }
                 seen += 1
                 if seen >= limit { return .unknown("more than \(limit) entries") }
-                let path = root + "/" + child
                 // Gone, or (following) a dangling link: cp copies nothing
                 // from it either.
-                let found = walk == .followingSymlinks ? stat(path, &info) : lstat(path, &info)
+                let found = following ? stat(path, &info) : lstat(path, &info)
                 guard found == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
                 if visited.insert([UInt64(info.st_dev), UInt64(info.st_ino)]).inserted {
                     pending.append(child)
