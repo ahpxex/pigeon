@@ -135,10 +135,12 @@ jobs:
           VERSION=${{ steps.ver.outputs.version }}
           BUILD=${{ steps.ver.outputs.build }}
           ASSET_URL="https://github.com/ahpxex/pigeon/releases/download/v${VERSION}/Pigeon-${VERSION}.zip"
-          # Signs the final (stapled) zip — the bytes users download.
+          # Signs the final (stapled) zip — the bytes users download —
+          # after checking the key matches the SUPublicEDKey the shipped
+          # app pins. The key is read from the environment, not argv.
           /usr/bin/swift scripts/generate-appcast.swift \
             "dist/Pigeon-${VERSION}.zip" \
-            "$VERSION" "$BUILD" "$ASSET_URL" "$SPARKLE_ED_PRIVATE_KEY"
+            "$VERSION" "$BUILD" "$ASSET_URL" "dist/Pigeon.app"
 
       - name: Upload artifacts (dry run)
         if: github.event_name == 'workflow_dispatch'
