@@ -29,7 +29,7 @@ const USAGE = `usage: scripts/pigeonctl <command> [args]
   type <text>                   paste text (no newline)
   run <command>                 text + Enter
   key <name>                    enter, escape, tab, up, ctrl-c, cmd-w, …
-  text                          selected tab's screen text
+  text [--viewport]             selected tab's text (whole screen, or only what's visible)
   sidebar [show|hide|<width>]
   search [<term>|next|prev|close]
   browse <root> [preview-file]  file browser
@@ -122,7 +122,7 @@ switch (command) {
     await post("/input/key", { key: "enter" });
     break;
   case "key": need(1); await post("/input/key", { key: args[0] }); break;
-  case "text": await get("/text"); break;
+  case "text": await get(args[0] === "--viewport" ? "/text?viewport=1" : "/text"); break;
   case "sidebar":
     if (!args[0]) await get("/sidebar");
     else if (args[0] === "show") await post("/sidebar", { collapsed: false });

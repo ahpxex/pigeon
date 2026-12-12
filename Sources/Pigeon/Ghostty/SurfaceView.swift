@@ -230,9 +230,9 @@ extension Ghostty {
             return pid_t(pid)
         }
 
-        /// The visible viewport only, as plain text. Cheap enough to
-        /// sample every second — screenText() walks the whole
-        /// scrollback, this reads one screenful.
+        /// The visible viewport only, as plain text (driver
+        /// `/text?viewport=1`: what is on screen after a scroll).
+        /// screenText() walks the whole scrollback; this reads one screenful.
         func viewportText() -> String {
             guard let surface else { return "" }
             var text = ghostty_text_s()

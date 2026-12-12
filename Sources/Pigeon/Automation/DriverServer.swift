@@ -23,7 +23,8 @@ import SwiftUI
 ///                              (goes through the paste path; use /input/key
 ///                              for enter/escape/ctrl-x)
 ///   POST /input/key         <- {"key": "enter"} — named key or "ctrl-x"
-///   GET  /text[?id=...]     -> raw screen text of the tab (default: selected)
+///   GET  /text[?id=...][&viewport=1] -> raw text of the tab (default: selected):
+///                              whole screen incl. scrollback, or just what's visible
 ///   GET  /sidebar           -> {collapsed, width}
 ///   POST /sidebar           <- {"collapsed": bool?, "width": number?}
 ///   GET  /settings          -> {labelStyle, iconCategory, appearance, accentHex}
@@ -436,7 +437,9 @@ final class DriverServer {
             guard let tab = target else {
                 return LocalHTTP.Response(status: 404, error: "tab not found")
             }
-            return LocalHTTP.Response(text: tab.surfaceView.screenText())
+            let viewportOnly = request.query["viewport"] == "1"
+            return LocalHTTP.Response(
+                text: viewportOnly ? tab.surfaceView.viewportText() : tab.surfaceView.screenText())
 
         case ("POST", "/search"):
             guard let tab = manager.selectedTab else {
