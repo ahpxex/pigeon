@@ -69,12 +69,14 @@ enum ChatStreamClient {
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: urlRequest)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                var detail = ""
-                for try await line in bytes.lines {
-                    detail += line
-                    if detail.count > 2000 { break }
+                // Bounded by bytes: an error body can be one huge line
+                // (OpenRouter lists every upstream attempt).
+                var body = Data()
+                for try await byte in bytes {
+                    body.append(byte)
+                    if body.count >= 64 * 1024 { break }
                 }
-                continuation.yield(.failed("HTTP \(http.statusCode): \(detail)"))
+                continuation.yield(.failed("HTTP \(http.statusCode): \(errorDetail(body))"))
                 return
             }
 
@@ -141,6 +143,19 @@ enum ChatStreamClient {
                 continuation.yield(.failed(error.localizedDescription))
             }
         }
+    }
+
+    /// What a person needs from an HTTP error body: the provider's own
+    /// message when it is the usual `{"error": {"message": …}}`, else
+    /// the start of the body.
+    private static func errorDetail(_ body: Data) -> String {
+        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let error = json["error"], !(error is NSNull) {
+            return streamErrorMessage(error)
+        }
+        let text = String(decoding: body, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count > 300 ? String(text.prefix(300)) + "…" : text
     }
 
     /// `{"error": {"message": …, "code": …}}` or a bare string.

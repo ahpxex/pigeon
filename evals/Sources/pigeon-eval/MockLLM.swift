@@ -57,6 +57,17 @@ final class MockLLM {
             turn["text"] = "user_count=\(userCount)\n"
         }
 
+        // `http_error`: {status, body} — the provider refuses the request.
+        if let failure = turn["http_error"] as? [String: Any] {
+            let body = Data((failure["body"] as? String ?? "").utf8)
+            var response = Data(("HTTP/1.1 \(failure["status"] as? Int ?? 500) Error\r\n"
+                + "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n"
+                + "Connection: close\r\n\r\n").utf8)
+            response.append(body)
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            return
+        }
+
         MockHTTPServer.send(connection, raw: "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
 
         func sse(_ payload: [String: Any]) {
