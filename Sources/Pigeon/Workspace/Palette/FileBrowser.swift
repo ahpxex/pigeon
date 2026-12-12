@@ -1,6 +1,7 @@
 import AppKit
 import MarkdownUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The terminal's configured font (font-family chain + font-size from
 /// the kernel config file), used for code previews so the browser
@@ -598,6 +599,9 @@ private struct FilePreview: View, Equatable {
         case markdown(String)
         case image(NSImage)
         case binary(Int64)
+        case directory(Int?)
+        /// FIFO, socket, device: opening or reading one can block forever.
+        case special
     }
 
     private struct LoadedImage: @unchecked Sendable {
@@ -630,6 +634,12 @@ private struct FilePreview: View, Equatable {
             case .binary(let size):
                 EmptyHint(icon: "doc.badge.ellipsis", title: "Binary file",
                           subtitle: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+            case .special:
+                EmptyHint(icon: "questionmark.folder", title: "Special file",
+                          subtitle: "Pipes, sockets and devices aren't previewed")
+            case .directory(let count):
+                EmptyHint(icon: "folder", title: "Folder",
+                          subtitle: count.map { $0 == 1 ? "1 item" : "\($0) items" } ?? "Can't be listed")
             }
         }
         .overlay(alignment: .bottom) {
@@ -683,11 +693,32 @@ private struct FilePreview: View, Equatable {
         }
     }
 
+    /// Runs under `.task(id: url)`, which cancels it when the selection
+    /// moves on. The detached work below doesn't inherit that, so every
+    /// result is checked before it is shown: a slow file must never
+    /// replace the preview of the one selected after it.
     private func load() async {
         let url = self.url
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let typeID = (try? url.resourceValues(forKeys: [.typeIdentifierKey]).typeIdentifier) ?? ""
-        let isImage = typeID.hasPrefix("public.image")
+        func show(_ body: PreviewBody) {
+            guard !Task.isCancelled else { return }
+            preview = body
+        }
+        let values = try? url.resourceValues(
+            forKeys: [.fileSizeKey, .contentTypeKey, .isDirectoryKey, .isRegularFileKey])
+        if values?.isDirectory == true {
+            // Search results list folders too.
+            let count = await Task.detached(priority: .userInitiated) {
+                (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.count
+            }.value
+            show(.directory(count))
+            return
+        }
+        guard values?.isRegularFile == true else {
+            show(.special)
+            return
+        }
+        let size = values?.fileSize ?? 0
+        let isImage = values?.contentType?.conforms(to: .image) == true
             || ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "svg", "ico"]
                 .contains(url.pathExtension.lowercased())
 
@@ -695,8 +726,9 @@ private struct FilePreview: View, Equatable {
             let image = await Task.detached(priority: .userInitiated) {
                 NSImage(contentsOf: url).map(LoadedImage.init)
             }.value
+            guard !Task.isCancelled else { return }
             if let image {
-                preview = .image(image.value)
+                show(.image(image.value))
                 return
             }
         }
@@ -710,12 +742,13 @@ private struct FilePreview: View, Equatable {
             defer { try? handle.close() }
             return try? handle.read(upToCount: limit + 1)
         }).value
+        guard !Task.isCancelled else { return }
         guard let data = loaded else {
-            preview = .plain([NSAttributedString(string: "(unreadable)")])
+            show(.plain([NSAttributedString(string: "(unreadable)")]))
             return
         }
         if data.prefix(8192).contains(0) {
-            preview = .binary(Int64(data.count))
+            show(.binary(Int64(max(size, data.count))))
             return
         }
 
@@ -746,6 +779,6 @@ private struct FilePreview: View, Equatable {
             }
             return .plain(text.components(separatedBy: "\n").map(NSAttributedString.init))
         }.value
-        preview = rendered
+        show(rendered)
     }
 }
