@@ -288,7 +288,7 @@ final class PaletteModel: ObservableObject {
                 NotificationCenter.default.post(
                     name: .pigeonNewWindow, object: nil, userInfo: ["id": UUID()])
             case .openSettings:
-                NotificationCenter.default.post(name: .pigeonOpenSettings, object: nil)
+                Ghostty.App.openSettingsWindow()
             case .toggleSidebar:
                 withAnimation(.easeOut(duration: 0.15)) {
                     TabManager.forKeyWindow?.workspace.toggleSidebar()

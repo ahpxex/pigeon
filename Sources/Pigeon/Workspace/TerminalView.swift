@@ -377,15 +377,27 @@ private struct NewWindowBridge: View {
 }
 
 /// Invisible bridge that exposes SwiftUI's openSettings action to AppKit
-/// land (ghostty actions, the driver) via a notification.
+/// land (ghostty actions, the driver) via a notification. Every window
+/// hosts one; like NewWindowBridge, the shared claim set makes exactly
+/// one act per request (Ghostty.App.openSettingsWindow).
 private struct SettingsOpener: View {
+    @MainActor private static var claimed = Set<UUID>()
+
+    /// True for the first opener to see this request.
+    @MainActor static func claim(_ note: Notification) -> Bool {
+        guard let id = note.userInfo?["id"] as? UUID, !claimed.contains(id) else { return false }
+        claimed.insert(id)
+        return true
+    }
+
     var body: some View {
         if #available(macOS 14.0, *) {
             SettingsOpenerModern()
         } else {
             Color.clear
                 .frame(width: 0, height: 0)
-                .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenSettings)) { _ in
+                .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenSettings)) { note in
+                    guard Self.claim(note) else { return }
                     _ = NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
                 }
         }
@@ -399,7 +411,8 @@ private struct SettingsOpenerModern: View {
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenSettings)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenSettings)) { note in
+                guard SettingsOpener.claim(note) else { return }
                 openSettings()
             }
     }

@@ -156,7 +156,10 @@ extension Ghostty {
         @MainActor
         static func openSettingsWindow() {
             NSApp.activate(ignoringOtherApps: true)
-            NotificationCenter.default.post(name: .pigeonOpenSettings, object: nil)
+            // Every window hosts a SettingsOpener; the id lets exactly one
+            // of them act on this request.
+            NotificationCenter.default.post(
+                name: .pigeonOpenSettings, object: nil, userInfo: ["id": UUID()])
         }
 
         /// Rebuild the config from Pigeon's file and push it to the app
