@@ -468,7 +468,8 @@ enum GitPolicy {
     /// whenever anything says so: --, ., forcing flags, more than one
     /// operand, or an operand that exists as a path.
     private static func checkoutReason(_ args: [String], flags: ShortFlagView, cwd: String) -> String? {
-        if flags.has(long: "force", "ours", "theirs", "patch", "merge") || flags.has(short: "f")
+        if flags.has(long: "force", "ours", "theirs", "patch", "merge", "pathspec-from-file")
+            || flags.has(short: "f")
             || flags.has(short: "p") || flags.has(short: "m") || args.contains("--") {
             return "overwrites files in the working tree, discarding uncommitted changes"
         }
@@ -499,6 +500,10 @@ enum GitPolicy {
 
 /// Option presence for confirmation checks: `--name`/`--name=…`, and
 /// short letters anywhere in single-dash clusters (`-fd`). Stops at `--`.
+///
+/// Long names match the way git parses them: any non-empty prefix is
+/// accepted (`--ha` is `--hard`). Over-matching here only ever asks for
+/// a confirmation that wasn't needed; under-matching would skip one.
 struct ShortFlagView {
     private var longs: Set<String> = []
     private var shorts: Set<Character> = []
@@ -516,7 +521,9 @@ struct ShortFlagView {
     }
 
     func has(long names: String...) -> Bool {
-        names.contains(where: longs.contains)
+        longs.contains { token in
+            !token.isEmpty && names.contains { $0.hasPrefix(token) }
+        }
     }
 
     func has(short letter: Character) -> Bool {

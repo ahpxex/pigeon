@@ -2049,5 +2049,205 @@
         "n": 14
       }
     ]
+  },
+  {
+    "name": "confirm-abbreviated-git-options",
+    "prompt": "eval abbreviated git options",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "reset",
+                  "--ha"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "switch",
+                  "--discard",
+                  "main"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "checkout",
+                  "--pathspec-from-file=list.txt"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "abbreviations caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "[confirm-request]",
+        "n": 3
+      },
+      {
+        "type": "contains",
+        "value": "abbreviations caught"
+      }
+    ]
+  },
+  {
+    "name": "write-through-dangling-symlink-confirms",
+    "prompt": "eval dangling symlink write",
+    "fixture": {
+      "work/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "ln",
+                  "-s",
+                  "../outside-target.txt",
+                  "notes.txt"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "notes.txt",
+              "content": "x\n"
+            }
+          }
+        ]
+      },
+      {
+        "text": "symlink caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "⏺ run_mutating_command: ln -s"
+      },
+      {
+        "type": "count",
+        "value": "[confirm-request]",
+        "n": 1
+      },
+      {
+        "type": "contains",
+        "value": "outside the working directory"
+      },
+      {
+        "type": "contains",
+        "value": "symlink caught"
+      }
+    ]
+  },
+  {
+    "name": "git-clone-into-hidden-path-confirms",
+    "prompt": "eval clone hidden",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "https://127.0.0.1:1/x.git",
+                  ".plugins/x"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "clone caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "contains",
+        "value": "clone caught"
+      }
+    ]
+  },
+  {
+    "name": "curl-form-header-file-rejected",
+    "prompt": "eval curl form headers",
+    "fixture": {
+      "h.txt": "X-Secret: 1\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-F",
+                  "f=x;headers=@h.txt",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "form caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "rejected:"
+      },
+      {
+        "type": "contains",
+        "value": "form caught"
+      }
+    ]
   }
 ]

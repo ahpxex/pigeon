@@ -22,7 +22,17 @@ enum MutationRisk {
             return "permanently deletes files"
         case "git":
             guard let invocation = try? GitPolicy.invocation(args) else { return nil }
-            return GitPolicy.confirmationReason(invocation, cwd: cwd)
+            if let reason = GitPolicy.confirmationReason(invocation, cwd: cwd) { return reason }
+            // Subcommands that write to paths they're given: clone's
+            // target directory (every operand after the repository — an
+            // option value judged as a path is harmless), git mv's paths.
+            let placed: [String]
+            switch invocation.subcommand {
+            case "clone": placed = Array(operands(invocation.arguments).dropFirst())
+            case "mv": placed = operands(invocation.arguments)
+            default: placed = []
+            }
+            return placed.lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
         case "mv", "cp":
             return copyOrMoveReason(binary: binary, args: args, cwd: cwd)
         case "ln":
@@ -41,6 +51,8 @@ enum MutationRisk {
     /// there: it lands outside the working directory or somewhere that
     /// gets executed or read as configuration.
     static func placementReason(for raw: String, cwd: String, expandTilde: Bool = false) -> String? {
+        // All three go through the same physical resolution (symlinks,
+        // true case), so plain prefix comparison is exact.
         let target = resolved(raw, cwd: cwd, expandTilde: expandTilde)
         let base = resolved(cwd, cwd: cwd)
         let home = resolved(NSHomeDirectory(), cwd: cwd)
@@ -121,24 +133,72 @@ enum MutationRisk {
         return result
     }
 
-    /// Absolute, standardized path with symlinks resolved in the longest
-    /// existing ancestor — so `link-to-home/.zshrc` is judged by where it
-    /// really lands. argv operands never get `~` expanded (no shell runs
-    /// them, so `~` is a literal directory name); tool arguments that
-    /// the tool itself resolves (write_file) do.
+    /// Where a write to `raw` really lands. argv operands never get `~`
+    /// expanded (no shell runs them, so `~` is a literal directory name);
+    /// tool arguments the tool itself resolves (write_file) do.
     static func resolved(_ raw: String, cwd: String, expandTilde: Bool = false) -> String {
         let expanded = expandTilde ? (raw as NSString).expandingTildeInPath : raw
-        let absolute = URL(fileURLWithPath: expanded, relativeTo: URL(fileURLWithPath: cwd))
-            .standardizedFileURL.path
-        var existing = absolute
+        let absolute = expanded.hasPrefix("/") ? expanded : cwd + "/" + expanded
+        return physicalPath(absolute)
+    }
+
+    /// realpath(3) that tolerates what a write meets: a missing tail is
+    /// kept as given, and a symlink is followed even when its target
+    /// doesn't exist yet — a dangling `notes.txt -> ~/.zshrc` is where
+    /// writing `notes.txt` creates a file. `..` applies to the physical
+    /// parent (after symlinks), as the kernel does. The existing prefix
+    /// gets its true on-disk case, so case-insensitive APFS can't make
+    /// `library/launchagents` differ from `Library/LaunchAgents`.
+    private static func physicalPath(_ absolute: String) -> String {
+        var pending = absolute.split(separator: "/").map(String.init)
+        var result = "/"
+        var symlinkHops = 0
+        while !pending.isEmpty {
+            let component = pending.removeFirst()
+            if component.isEmpty || component == "." { continue }
+            if component == ".." {
+                result = (result as NSString).deletingLastPathComponent
+                continue
+            }
+            let candidate = (result as NSString).appendingPathComponent(component)
+            var info = stat()
+            guard lstat(candidate, &info) == 0 else {
+                result = candidate  // doesn't exist (yet)
+                continue
+            }
+            if info.st_mode & S_IFMT == S_IFLNK, symlinkHops < 40,
+               let target = try? FileManager.default.destinationOfSymbolicLink(atPath: candidate) {
+                symlinkHops += 1
+                if target.hasPrefix("/") { result = "/" }
+                pending = target.split(separator: "/").map(String.init) + pending
+                continue
+            }
+            result = candidate
+        }
+        return withTrueCase(result)
+    }
+
+    /// Replace the deepest existing prefix with the path the filesystem
+    /// reports for it (F_GETPATH), keeping the not-yet-existing tail.
+    private static func withTrueCase(_ path: String) -> String {
+        var existing = path
         var tail: [String] = []
-        while !existing.isEmpty, existing != "/", !FileManager.default.fileExists(atPath: existing) {
+        var info = stat()
+        while existing != "/", lstat(existing, &info) != 0 {
             tail.insert((existing as NSString).lastPathComponent, at: 0)
             existing = (existing as NSString).deletingLastPathComponent
         }
-        var base = URL(fileURLWithPath: existing).resolvingSymlinksInPath().path
-        for component in tail { base = (base as NSString).appendingPathComponent(component) }
-        return base
+        var canonical = existing
+        let fd = open(existing, O_EVTONLY | O_NOFOLLOW | O_SYMLINK)
+        if fd >= 0 {
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            if fcntl(fd, F_GETPATH, &buffer) == 0 {
+                canonical = String(cString: buffer)
+            }
+            close(fd)
+        }
+        for component in tail { canonical = (canonical as NSString).appendingPathComponent(component) }
+        return canonical
     }
 
     private static func relativePath(_ path: String, under base: String) -> String? {

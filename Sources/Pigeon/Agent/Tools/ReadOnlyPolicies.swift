@@ -83,9 +83,12 @@ enum ReadOnlyPolicies {
                     throw PolicyRejection(reason: "curl --data-urlencode name@file uploads a local file; not allowed")
                 }
             case "-F", "--form":
+                // `name=@file`, `name=<file`, and the `;headers=@file`
+                // modifier all read local files; refuse @ and < anywhere
+                // in the value part.
                 if let eq = value.firstIndex(of: "="),
-                   let first = value[value.index(after: eq)...].first, first == "@" || first == "<" {
-                    throw PolicyRejection(reason: "curl -F name=@file uploads a local file; not allowed (use --form-string)")
+                   value[value.index(after: eq)...].contains(where: { $0 == "@" || $0 == "<" }) {
+                    throw PolicyRejection(reason: "curl -F with @ or < reads local files; not allowed (use --form-string)")
                 }
             case "-w", "--write-out":
                 if value.hasPrefix("@") || value.contains("%output{") {
