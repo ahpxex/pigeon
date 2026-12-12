@@ -296,18 +296,21 @@ struct FileBrowser: View {
     }
 
     /// Name-substring search via fd: dotfiles included, .gitignore
-    /// respected (fd's default), files and directories, capped.
+    /// respected (fd's default), files and directories, capped. The
+    /// query is a literal substring (`a.b`, `(1)`, `[x]` mean what they
+    /// say) and goes after `--`, so one starting with `-` isn't an option.
     nonisolated private static func fdSearch(_ query: String, root: URL) -> [FileNode] {
         guard let fd = fdPath else { return [] }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: fd)
         process.arguments = [
-            query, root.path,
+            "--fixed-strings",
             "--hidden",
             "--max-results", "500",
             "--max-depth", "12",
             "--absolute-path",
             "--type", "f", "--type", "d",
+            "--", query, root.path,
         ]
         let pipe = Pipe()
         process.standardOutput = pipe
