@@ -209,13 +209,62 @@ struct ReadFileHead: AgentTool {
         }
         let limit = min(max(arguments["lines"] as? Int ?? 60, 1), 400)
         let path = URL(fileURLWithPath: raw, relativeTo: URL(fileURLWithPath: cwd)).path
-        guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
-            return AgentToolResult(ok: false, output: "cannot read \(path)", display: "read_file \(raw)")
+        let display = "read_file \(raw)"
+        switch Self.head(of: path, lines: limit) {
+        case .failure(let reason):
+            return AgentToolResult(ok: false, output: "cannot read \(path): \(reason)", display: display)
+        case .success(let text):
+            return AgentToolResult(ok: true, output: text, display: display)
         }
-        let lines = contents.components(separatedBy: "\n")
+    }
+
+    /// At most this much of the file is read: 400 lines of anything
+    /// reasonable fit, and a multi-GB log must not be loaded whole.
+    static let readLimit = 256 * 1024
+
+    enum ReadError: Error, CustomStringConvertible {
+        case reason(String)
+        var description: String {
+            switch self { case .reason(let text): return text }
+        }
+    }
+
+    /// The first `lines` lines, decoded leniently (invalid UTF-8 shows
+    /// as U+FFFD instead of failing the whole read), with a note when
+    /// the file goes on. Binary files are described, not dumped.
+    static func head(of path: String, lines limit: Int) -> Result<String, ReadError> {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
+            return .failure(.reason("no such file"))
+        }
+        if isDirectory.boolValue { return .failure(.reason("it's a directory (use list_dir)")) }
+        guard let handle = FileHandle(forReadingAtPath: path) else {
+            return .failure(.reason("permission denied"))
+        }
+        defer { try? handle.close() }
+        let data: Data
+        do {
+            data = try handle.read(upToCount: readLimit) ?? Data()
+        } catch {
+            return .failure(.reason(error.localizedDescription))
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? data.count
+        if data.prefix(8192).contains(0) {
+            return .success("(binary file, \(size) bytes; not shown)")
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        var lines = text.components(separatedBy: "\n")
+        let truncatedRead = size > data.count
+        if truncatedRead, lines.count > 1 { lines.removeLast() }  // cut mid-line
+        if text.hasSuffix("\n"), !truncatedRead { lines.removeLast() }
         let head = lines.prefix(limit).joined(separator: "\n")
-        let suffix = lines.count > limit ? "\n… (\(lines.count) lines total)" : ""
-        return AgentToolResult(ok: true, output: head + suffix, display: "read_file \(raw)")
+        if lines.count > limit || truncatedRead {
+            let total = truncatedRead
+                ? "\(size) bytes total; showing the first \(min(limit, lines.count)) lines"
+                : "\(lines.count) lines total"
+            return .success(head + "\n… (\(total))")
+        }
+        return .success(head)
     }
 }
 
