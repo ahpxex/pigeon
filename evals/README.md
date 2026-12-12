@@ -23,8 +23,10 @@ mock LLM 在 runner 进程内起（NWListener SSE），没有子进程。⚠️ 
 在真实 tab 上用 `/tabs/activity` 模拟提交，端到端断言每次提交调了哪个模型、标题变成什么
 （每步约 10–15s，受 summarizer 的 3s/4s/5s tick 节奏限制）。
 
-每次运行还固定执行**安全预检**：`/ask` 和 `/confirm` 对无 token / 错 token /
-带 Origin / 非 loopback Host 的请求必须全部 403。
+每次运行还固定执行**安全预检**：`/ask`、`/confirm`、`/activity`、`/permission` 对无 token /
+错 token / 带 Origin / 非 loopback Host 的请求必须全部 403；坏帧（负 Content-Length、
+重复 Host、超大头部、chunked 请求体）必须被 `LocalHTTP` 拒绝；驱动对带 Origin /
+外来 Host 的请求也必须拒绝。
 
 ## 运行
 
@@ -49,6 +51,13 @@ schema（JSON，见 `cases/*.json`）：
   `{"echo_user_count": true}`（回 `user_count=N`，测记忆）。`{"echo_tool_results": true}`（把本请求最后一轮的工具结果逐条回成
   `tool_result: <content>`，断言模型实际看到了什么）。不带 `turns` 的是 live
   用例，需 `--live` 才跑。
+  回合还可以模拟 Provider 的失败形态：`{"http_error": {"status": 402, "body": "..."}}`（非 200
+  响应）、`"stream_error": "..."`（200 流里的 `data: {"error": …}`，OpenRouter 的做法）、
+  `"finish_reason": "length"`（覆盖自然的 finish_reason，模拟被截断的回合）；`tool_calls` 里的
+  `raw_arguments` 原样发送参数字符串（残缺/非法 JSON，模拟断流）。
+- `disconnect_after`：客户端在捕获文本里出现这个子串后主动断开连接（模拟 Ctrl+C）；
+  `settle_seconds`：断开后再等几秒才跑断言，让本该被取消却还在跑的东西有时间暴露副作用
+  （如 `disconnect-cancels-run-and-tools` 断言后续 write_file 从未发生）。
 - `screen`：先开一个真实 tab 跑这条命令，再以该 tab 的 surface 发 `/ask`（app 附上它的真实屏幕尾部）；配合 `{"echo_screen": true}` 回合（回 `screen:` + 系统提示里的屏幕上下文）断言。
 - `fixture`：造临时 cwd。值为字符串=文件内容；`{"repeat":"x","n":20000}` 生成大文件；
   `{"base64":"..."}` 写原始字节（二进制、非 UTF-8 文本）；
@@ -82,5 +91,7 @@ mock 的 SSE 按 7 字符切 chunk，天然覆盖"markdown 标记跨 chunk 边�
 ## 已知边界 / 后续方向
 
 - 语言一致性（中文问中文答）没有可靠的程序化断言，需要 LLM judge —— 未做。
-- 屏幕注入没有自动化用例（需要真实 surface），靠手动 pigeonctl 流程验证。
+- 屏幕注入已有自动化用例（`screen` 选项 + `echo_screen`：开真实 tab、跑命令、断言最新输出在
+  上下文里且上下文止于 60 行）。软换行时返回完整行由 `bun scripts/remote-e2e.ts` 的
+  `pigeon screen --lines` 用例覆盖。
 - 尚无 CI 集成；regression 套件无外部依赖，适合作为提交前检查。
