@@ -139,42 +139,52 @@ struct AgentMessageHistory: View {
         guard let index = selectionIndex,
               outline.entries.indices.contains(index)
         else { return }
-        let entry = outline.entries[index]
+        // Scroll first, then close: the jump is synchronous, so the
+        // terminal is already in place when the overlay goes away.
+        jump(to: index)
         onClose()
-        // Let the palette dismissal settle before scrolling.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            jump(to: entry)
-        }
     }
 
-    /// Scroll the terminal's scrollback to this message: search the
-    /// recent buffer for the prompt's first line, center the viewport
-    /// on the hit. Silent no-op when the line has scrolled out.
-    private func jump(to entry: AgentOutlineModel.Entry) {
+    /// The text a message is located by: its first line, at most 60
+    /// characters (long prompts wrap or get abbreviated on screen).
+    private static func needle(_ prompt: String) -> String {
+        let first = prompt.components(separatedBy: "\n").first ?? prompt
+        return String(first.prefix(60)).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Scroll the terminal's scrollback to message `index`: find the
+    /// lines containing its first line in the recent buffer and center
+    /// the viewport on the right one. Prompts repeat ("continue", "run
+    /// the tests again"), so it is the one that many hits from the end as
+    /// there are later messages with the same first line. Silent no-op
+    /// when it has scrolled out of the buffer.
+    private func jump(to index: Int) {
         let view = tab.surfaceView
         guard let grid = view.searchGrid() else { return }
-        let needle = entry.prompt.components(separatedBy: "\n").first ?? entry.prompt
-        let prefix = String(needle.prefix(60)).trimmingCharacters(in: .whitespaces)
+        let entries = outline.entries
+        let prefix = Self.needle(entries[index].prompt)
         guard !prefix.isEmpty else { return }
+        let laterSame = entries[(index + 1)...].filter { Self.needle($0.prompt) == prefix }.count
 
         let total = view.totalScreenRows(cols: grid.cols, viewportRows: grid.rows)
         let chunkRows = 1024
+        var hits: [Int] = []
         var row = max(0, total - 20_000)
         while row < total {
             let last = min(row + chunkRows - 1, total - 1)
             guard let text = view.readScreenRows(row, last, cols: grid.cols) else { break }
-            for (offset, line) in text.components(separatedBy: "\n").enumerated() {
-                if line.contains(prefix) {
-                    let matchRow = row + offset
-                    let maxTop = max(0, total - grid.rows)
-                    let target = min(max(0, matchRow - grid.rows / 2), maxTop)
-                    view.scrollToBottom()
-                    view.scrollLines(target - maxTop)
-                    return
-                }
+            for (offset, line) in text.components(separatedBy: "\n").enumerated()
+            where line.contains(prefix) {
+                hits.append(row + offset)
             }
             row = last + 1
         }
+        guard !hits.isEmpty else { return }
+        let matchRow = hits[max(0, hits.count - 1 - laterSame)]
+        let maxTop = max(0, total - grid.rows)
+        let target = min(max(0, matchRow - grid.rows / 2), maxTop)
+        view.scrollToBottom()
+        view.scrollLines(target - maxTop)
     }
 }
 
