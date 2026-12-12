@@ -140,7 +140,17 @@ final class PermissionBroker: ObservableObject {
         // one-line fields also lose their newlines so they can't fake
         // extra lines of input.
         let tool = oneLine((json["tool_name"] as? String) ?? "tool")
-        let input = json["tool_input"] as? [String: Any] ?? [:]
+        let source = (json["pigeon_source"] as? String) ?? (json["source"] as? String) ?? "agent"
+        guard let input = json["tool_input"] as? [String: Any] else {
+            // Not an object (a bare string or array from some host or
+            // version): shown whole. Dropping it would put an empty input
+            // in front of the approver while Allow approves the real one.
+            let raw = json["tool_input"]
+            let shown = raw == nil || raw is NSNull ? "" : visible(text(of: raw!))
+            return Request(
+                id: newID(), surfaceID: surfaceID, source: oneLine(source), tool: tool,
+                input: shown, description: nil, createdAt: Date())
+        }
         // The description is only lifted out of the arguments when it is a
         // non-empty string shown separately; anything else stays in the
         // rendered arguments, so nothing approved is ever hidden.
@@ -154,7 +164,6 @@ final class PermissionBroker: ObservableObject {
             || (rawDescription as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == "" {
             arguments.removeValue(forKey: "description")
         }
-        let source = (json["pigeon_source"] as? String) ?? (json["source"] as? String) ?? "agent"
         return Request(
             id: newID(),
             surfaceID: surfaceID,
@@ -166,11 +175,16 @@ final class PermissionBroker: ObservableObject {
     }
 
     /// The bare value when there is a single string argument, else one
-    /// `key: value` line per argument.
+    /// `key: value` line per argument. A single argv-style array keeps its
+    /// element boundaries (`["rm", "a b"]` is not `rm a b`).
     private static func render(_ arguments: [String: Any]) -> String {
         if arguments.count == 1, let only = arguments.first {
             if let string = only.value as? String { return visible(string) }
-            if let parts = only.value as? [String] { return visible(parts.joined(separator: " ")) }
+            if let parts = only.value as? [String],
+               let data = try? JSONSerialization.data(withJSONObject: parts, options: [.withoutEscapingSlashes]),
+               let json = String(data: data, encoding: .utf8) {
+                return visible(json)
+            }
         }
         return arguments.keys.sorted().map { key in
             "\(oneLine(key)): \(visible(text(of: arguments[key]!)))"
