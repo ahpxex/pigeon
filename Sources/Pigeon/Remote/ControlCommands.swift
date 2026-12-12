@@ -59,12 +59,12 @@ enum ControlCommands {
         return invocation
     }
 
-    static func run(argv: [String], cwd: String?, callerInsidePigeon: Bool) async -> Response {
+    static func run(argv: [String], cwd: String?, caller: ProcessAncestry.Origin) async -> Response {
         var invocation = parse(argv)
         guard !invocation.words.isEmpty else { return .ok(ControlText.help) }
         let command = invocation.words.removeFirst().lowercased()
         let context = ControlContext(
-            invocation: invocation, cwd: cwd, callerInsidePigeon: callerInsidePigeon)
+            invocation: invocation, cwd: cwd, caller: caller)
 
         switch command {
         case "help", "-h", "--help":
@@ -104,7 +104,7 @@ struct ControlContext {
 
     let invocation: ControlCommands.Invocation
     let cwd: String?
-    let callerInsidePigeon: Bool
+    let caller: ProcessAncestry.Origin
 
     private var store: AgentSessions { .shared }
     private var broker: PermissionBroker { .shared }
@@ -379,9 +379,18 @@ struct ControlContext {
     /// always get around local checks — this keeps the ordinary path
     /// honest, it is not a sandbox.
     private func refuseInsidePigeon() -> Response? {
-        guard callerInsidePigeon else { return nil }
-        return .fail(403, "refused: this command was run from inside a Pigeon terminal. "
-            + "Approving or driving agents is only allowed from outside Pigeon.")
+        switch caller {
+        case .outside:
+            return nil
+        case .insidePigeon:
+            return .fail(403, "refused: this command was run from inside a Pigeon terminal. "
+                + "Approving or driving agents is only allowed from outside Pigeon.")
+        case .unknown:
+            // Fail closed: a caller that exits right after connecting
+            // would otherwise break the chain and pass as "outside".
+            return .fail(403, "refused: could not verify that this command came from outside Pigeon "
+                + "(a process in the calling chain had already exited). Run it again from a live shell.")
+        }
     }
 
     /// Typing is only safe while the agent that reported in is still the

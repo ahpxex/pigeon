@@ -125,8 +125,11 @@ final class ControlServer {
                 close(client)
                 continue
             }
+            // Now, while the caller is certainly still connected: the
+            // later the walk, the likelier a link in the chain is gone.
+            let origin = ProcessAncestry.origin(of: peer.pid, app: getpid())
             DispatchQueue.global(qos: .userInitiated).async {
-                self.serve(client, peerPID: peer.pid)
+                self.serve(client, origin: origin)
             }
         }
     }
@@ -154,7 +157,7 @@ final class ControlServer {
         return (uid, pid)
     }
 
-    private func serve(_ fd: Int32, peerPID: pid_t) {
+    private func serve(_ fd: Int32, origin: ProcessAncestry.Origin) {
         let request: LocalHTTP.Request
         switch Self.readRequest(fd) {
         case .success(let parsed):
@@ -174,10 +177,8 @@ final class ControlServer {
             return
         }
         let cwd = json["cwd"] as? String
-        let insidePigeon = ProcessAncestry.isDescendant(peerPID, of: getpid())
         Task { @MainActor in
-            let response = await ControlCommands.run(
-                argv: argv, cwd: cwd, callerInsidePigeon: insidePigeon)
+            let response = await ControlCommands.run(argv: argv, cwd: cwd, caller: origin)
             DispatchQueue.global(qos: .userInitiated).async {
                 Self.write(LocalHTTP.Response(status: response.status, text: response.body), to: fd)
             }
@@ -276,16 +277,27 @@ enum ProcessAncestry {
         return false
     }
 
-    /// Whether `pid` is `ancestor` or runs (transitively) under it.
-    static func isDescendant(_ pid: pid_t, of ancestor: pid_t) -> Bool {
+    /// Where a caller runs relative to this app's process tree.
+    enum Origin {
+        /// The chain of parents reaches launchd without passing the app.
+        case outside
+        /// The app is an ancestor: a Pigeon tab (or something it started).
+        case insidePigeon
+        /// The chain broke (a process in it already exited) or looped;
+        /// callers must treat this like `insidePigeon`, not `outside`.
+        case unknown
+    }
+
+    static func origin(of pid: pid_t, app: pid_t) -> Origin {
         var current = pid
         for _ in 0..<64 {
-            if current == ancestor { return true }
+            if current == app { return .insidePigeon }
+            if current == 1 { return .outside }
             guard current > 1, let parent = parent(of: current), parent != current else {
-                return false
+                return .unknown
             }
             current = parent
         }
-        return false
+        return .unknown
     }
 }
