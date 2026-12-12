@@ -33,6 +33,8 @@ struct RunMutatingCommand: AgentTool {
             language saying exactly what happens — it is the question the \
             user sees when one of those applies. Prefer the `trash` tool \
             over rm so files stay recoverable. \
+            One command per call — for several steps, call the tool \
+            once per step. \
             Example: {"pipeline":[["mv","old.txt","new.txt"]]}.
             """,
             parameters: [
@@ -40,7 +42,7 @@ struct RunMutatingCommand: AgentTool {
                 "properties": [
                     "pipeline": [
                         "type": "array",
-                        "description": "Stages; each stage is an argv array. Usually one stage.",
+                        "description": "Exactly one stage: the command's argv array.",
                         "items": [
                             "type": "array",
                             "items": ["type": "string"],
@@ -110,7 +112,19 @@ struct RunMutatingCommand: AgentTool {
     }
 
     /// Allowlist + policy check for every stage, producing what to exec.
+    ///
+    /// Exactly one stage. Pipeline stages run at the same time, and the
+    /// confirmation check reads the filesystem before any of them starts:
+    /// in `mkdir d | cp x/.envrc d` the check sees no `d` (so a plain
+    /// file named d) while cp may run after mkdir and write `d/.envrc`.
+    /// None of these binaries does anything useful with a pipe anyway.
+    /// One command per call means each is checked against the filesystem
+    /// every earlier call already left behind.
     static func prepare(_ rawStages: [[String]]) throws -> [ProcessRunner.Stage] {
+        guard rawStages.count == 1 else {
+            throw PolicyRejection(
+                reason: "one command per call (got \(rawStages.count) stages) — call run_mutating_command once per step")
+        }
         var stages: [ProcessRunner.Stage] = []
         for argv in rawStages {
             guard let first = argv.first, !first.isEmpty else {

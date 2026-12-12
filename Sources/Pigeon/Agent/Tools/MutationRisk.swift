@@ -37,19 +37,28 @@ enum MutationRisk {
                 guard paths.count >= 2 else { return nil }
                 return transferReason(
                     sources: Array(paths.dropLast()), destination: paths.last!,
-                    carriesDirectories: true, cwd: cwd)
+                    carrying: .physical, cwd: cwd)
             default:
                 return nil
             }
         case "mv", "cp":
-            return copyOrMoveReason(binary: binary, args: args, cwd: cwd)
+            return copyOrMoveReason(binary: binary, args: BSDArguments(args), cwd: cwd)
         case "ln":
-            return linkReason(args: args, cwd: cwd)
+            return linkReason(args: BSDArguments(args), cwd: cwd)
         case "touch":
-            return operands(args).lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
+            // -A/-d/-r/-t take a value (the reference file of -r is read,
+            // not written).
+            return BSDArguments(args, valueOptions: ["A", "d", "r", "t"]).operands
+                .lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
         case "chmod":
-            // First operand is the mode.
-            return operands(args).dropFirst().lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
+            // First operand is the mode, and a mode can itself start with
+            // "-" (`chmod -wx f`, `chmod -a <acl entry> f`): chmod takes a
+            // dashed token whose first letter is a mode letter (or "a")
+            // as the mode and stops reading options there.
+            let modeLetters = Set("rstuwxXgoa")
+            let parsed = BSDArguments(args, isOption: { !modeLetters.contains($0.dropFirst().first!) })
+            return parsed.operands.dropFirst()
+                .lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
         default:
             return nil
         }
@@ -79,22 +88,26 @@ enum MutationRisk {
 
     // MARK: mv / cp / ln
 
-    private static func copyOrMoveReason(binary: String, args: [String], cwd: String) -> String? {
-        let paths = operands(args)
+    private static func copyOrMoveReason(binary: String, args: BSDArguments, cwd: String) -> String? {
+        let paths = args.operands
         guard paths.count >= 2 else { return nil }
-        let flags = ShortFlagView(args)
         let destination = paths.last!
         let sources = paths.dropLast()
 
         // mv always carries a directory's contents; cp only recursively.
-        let recursive = flags.has(short: "R") || flags.has(short: "r") || flags.has(short: "a")
+        // cp -L (the last of -H/-L/-P wins; -a means -P) copies what
+        // symlinks inside the tree point at, so that is what lands.
+        let recursive = binary == "mv" || args.has("R") || args.has("r") || args.has("a")
+        let carried: TreeWalk? = recursive
+            ? (binary == "cp" && args.last(of: "HLPa") == "L" ? .followingSymlinks : .physical)
+            : nil
         if let placement = transferReason(
-            sources: Array(sources), destination: destination,
-            carriesDirectories: binary == "mv" || recursive, cwd: cwd) {
+            sources: Array(sources), destination: destination, carrying: carried, cwd: cwd) {
             return placement
         }
-        // -n: never overwrite (BSD mv/cp); nothing can be destroyed.
-        if flags.has(short: "n") { return nil }
+        // -n: never overwrite (BSD mv/cp) — unless a later -f or -i
+        // overrides it; the last of the three wins.
+        if args.last(of: "nfi") == "n" { return nil }
 
         let destinationPath = resolved(destination, cwd: cwd)
         var isDirectory: ObjCBool = false
@@ -112,10 +125,9 @@ enum MutationRisk {
         return exists ? "\(binary) overwrites existing \(destination)" : nil
     }
 
-    private static func linkReason(args: [String], cwd: String) -> String? {
-        let paths = operands(args)
+    private static func linkReason(args flags: BSDArguments, cwd: String) -> String? {
+        let paths = flags.operands
         guard let first = paths.first else { return nil }
-        let flags = ShortFlagView(args)
         var link: String
         if paths.count == 1 {
             link = (first as NSString).lastPathComponent
@@ -124,7 +136,7 @@ enum MutationRisk {
             // An existing directory as the last operand gets the link
             // inside it, named after the target (-h/-n: a symlink to a
             // directory is replaced instead of entered).
-            let path = (flags.has(short: "h") || flags.has(short: "n"))
+            let path = (flags.has("h") || flags.has("n"))
                 ? nonFollowingPath(link, cwd: cwd) : resolved(link, cwd: cwd)
             var isDirectory: ObjCBool = false
             if paths.count > 2
@@ -141,12 +153,17 @@ enum MutationRisk {
         if let placement = placementReason(for: link, cwd: cwd) { return placement }
         let linkPath = resolved(link, cwd: cwd)
         // ln refuses an existing name unless forced; -f/-F replace it.
-        if (flags.has(short: "f") || flags.has(short: "F")),
+        if (flags.has("f") || flags.has("F")),
            FileManager.default.fileExists(atPath: linkPath) || isSymlink(linkPath) {
             return "ln replaces existing \(link)"
         }
         return nil
     }
+
+    /// How a carried directory tree is copied: as it is on disk (mv,
+    /// git mv, cp -R/-P), or with every symlink inside replaced by what
+    /// it points at (cp -L).
+    private enum TreeWalk { case physical, followingSymlinks }
 
     /// Placement check for mv / cp / git mv: every path a source ends
     /// up at, not just the operand. Into an existing directory (or with
@@ -154,9 +171,10 @@ enum MutationRisk {
     /// — `cp x/.envrc .` writes `./.envrc` though "." looks harmless.
     /// A directory that is carried along brings its whole tree, so a
     /// hidden entry anywhere inside it (`.git/hooks`, `.envrc`) is a
-    /// hidden write too.
+    /// hidden write too. `carrying` is nil when directories aren't
+    /// copied (plain cp).
     private static func transferReason(
-        sources: [String], destination: String, carriesDirectories: Bool, cwd: String
+        sources: [String], destination: String, carrying: TreeWalk?, cwd: String
     ) -> String? {
         if let placement = placementReason(for: destination, cwd: cwd) { return placement }
         var isDirectory: ObjCBool = false
@@ -171,35 +189,66 @@ enum MutationRisk {
                    for: (destination as NSString).appendingPathComponent(name), cwd: cwd) {
                 return placement
             }
-            guard carriesDirectories else { continue }
+            guard let walk = carrying else { continue }
+            // The operand itself is resolved through symlinks: a link to
+            // a directory is checked as that directory, which covers
+            // cp -H and at worst over-asks for mv of the link itself.
             let sourcePath = resolved(source, cwd: cwd)
             var sourceIsDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: sourcePath, isDirectory: &sourceIsDirectory),
                   sourceIsDirectory.boolValue
             else { continue }
-            switch hiddenEntry(in: sourcePath) {
-            case .none:
+            switch scanForHidden(in: sourcePath, walk: walk) {
+            case .clean:
                 continue
-            case .some(nil):
-                return "carries \(abbreviated(sourcePath)), too large to check for hidden files"
-            case .some(let entry?):
+            case .unknown(let why):
+                return "carries \(abbreviated(sourcePath)), which couldn't be checked for hidden files (\(why))"
+            case .hidden(let entry):
                 return "carries a hidden path (\(name)/\(entry)) — dotfiles and .git can run code"
             }
         }
         return nil
     }
 
-    /// The first hidden entry inside a directory tree (relative path),
-    /// `.some(nil)` when the tree is too big to scan, `nil` when clean.
-    private static func hiddenEntry(in directory: String) -> String?? {
-        guard let walker = FileManager.default.enumerator(atPath: directory) else { return nil }
+    private enum TreeScan { case clean, hidden(String), unknown(String) }
+
+    /// The first hidden entry (relative path) in a directory tree as the
+    /// copy will see it. Anything that stops the scan from seeing the
+    /// whole tree — an unreadable directory, more entries than the cap —
+    /// is `.unknown`, so the caller asks rather than calling it clean.
+    /// Following symlinks, a directory reached twice (a loop, or two
+    /// links to one place) is scanned once: its names are the same.
+    private static func scanForHidden(in root: String, walk: TreeWalk) -> TreeScan {
+        let limit = 50_000
+        var pending = [""]
+        var visited: Set<[UInt64]> = []
+        var info = stat()
+        if stat(root, &info) == 0 { visited.insert([UInt64(info.st_dev), UInt64(info.st_ino)]) }
         var seen = 0
-        while let relative = walker.nextObject() as? String {
-            if relative.split(separator: "/").last?.hasPrefix(".") == true { return .some(relative) }
-            seen += 1
-            if seen >= 50_000 { return .some(nil) }
+        while let relative = pending.popLast() {
+            let directory = relative.isEmpty ? root : root + "/" + relative
+            let names: [String]
+            do {
+                names = try FileManager.default.contentsOfDirectory(atPath: directory)
+            } catch {
+                return .unknown("can't read \(relative.isEmpty ? "it" : relative)")
+            }
+            for name in names {
+                let child = relative.isEmpty ? name : relative + "/" + name
+                if name.hasPrefix(".") { return .hidden(child) }
+                seen += 1
+                if seen >= limit { return .unknown("more than \(limit) entries") }
+                let path = root + "/" + child
+                // Gone, or (following) a dangling link: cp copies nothing
+                // from it either.
+                let found = walk == .followingSymlinks ? stat(path, &info) : lstat(path, &info)
+                guard found == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
+                if visited.insert([UInt64(info.st_dev), UInt64(info.st_ino)]).inserted {
+                    pending.append(child)
+                }
+            }
         }
-        return nil
+        return .clean
     }
 
     /// `resolved` without following a symlink in the last component.
@@ -209,9 +258,51 @@ enum MutationRisk {
         return (parent as NSString).appendingPathComponent((absolute as NSString).lastPathComponent)
     }
 
+    /// argv as the BSD file tools (mv, cp, ln, touch, chmod) read it:
+    /// getopt without permutation, so options end at `--` or at the
+    /// first operand, and everything after that is an operand even when
+    /// it starts with "-" (`cp -R a -dir dest` copies `-dir`). Flags
+    /// are kept in order because for several of them the last one wins
+    /// (-n/-f/-i, -H/-L/-P).
+    private struct BSDArguments {
+        private(set) var flags: [Character] = []
+        private(set) var operands: [String] = []
+
+        /// `valueOptions`: letters that take a value (the rest of the
+        /// cluster, or the next token). `isOption`: whether a token
+        /// starting with "-" is an option cluster rather than an operand.
+        init(_ args: [String], valueOptions: Set<Character> = [],
+             isOption: (String) -> Bool = { _ in true }) {
+            var index = 0
+            scan: while index < args.count {
+                let token = args[index]
+                if token == "--" { index += 1; break }
+                guard token.hasPrefix("-"), token.count > 1, isOption(token) else { break }
+                index += 1
+                for (offset, letter) in token.dropFirst().enumerated() {
+                    flags.append(letter)
+                    if valueOptions.contains(letter) {
+                        // "-tVALUE" carries it inline; "-t VALUE" in the next token.
+                        if offset == token.count - 2 { index += 1 }
+                        continue scan
+                    }
+                }
+            }
+            operands = index < args.count ? Array(args[index...]) : []
+        }
+
+        func has(_ letter: Character) -> Bool { flags.contains(letter) }
+
+        /// Which of `letters` appears last, if any.
+        func last(of letters: String) -> Character? {
+            flags.last { letters.contains($0) }
+        }
+    }
+
     // MARK: Path helpers
 
-    /// Positional operands (BSD tools take options first; `--` ends them).
+    /// Positional operands of a git subcommand: git's option parser
+    /// accepts options anywhere, so dashed tokens are skipped until `--`.
     private static func operands(_ args: [String]) -> [String] {
         var result: [String] = []
         var endOfOptions = false
