@@ -90,11 +90,10 @@ extension Ghostty.SurfaceView {
         return tail
     }
 
-    /// Dump the visible viewport, one line per row, plus the content
-    /// origin (left padding) in view points. Coordinates must be EXACT:
-    /// the TOP_LEFT/BOTTOM_RIGHT coord shortcuts return pins whose x is
-    /// not the row edge, which collapses rectangle dumps to one column.
-    func readViewport(rows: Int, cols: Int) -> (text: String, originX: Double)? {
+    /// Dump the visible viewport, one line per row. Coordinates must be
+    /// EXACT: the TOP_LEFT/BOTTOM_RIGHT coord shortcuts return pins whose
+    /// x is not the row edge, which collapses rectangle dumps to one column.
+    func readViewport(rows: Int, cols: Int) -> String? {
         guard let surface, rows > 0, cols > 0 else { return nil }
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(
@@ -110,7 +109,18 @@ extension Ghostty.SurfaceView {
         guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
         guard let ptr = text.text else { return nil }
-        return (String(cString: ptr), text.tl_px_x)
+        return String(cString: ptr)
+    }
+
+    /// Where cell (0, 0) sits in the view, in points from the top-left:
+    /// the kernel's actual padding (window-padding-x/-y after DPI scaling
+    /// and window-padding-balance). Needs patches/ghostty-grid-origin.patch.
+    var gridOrigin: CGPoint {
+        guard let surface else { return .zero }
+        var x: Double = 0
+        var y: Double = 0
+        ghostty_surface_grid_origin(surface, &x, &y)
+        return CGPoint(x: x, y: y)
     }
 
     /// Where a screen-space cell range currently sits in the viewport,
@@ -182,17 +192,5 @@ extension Ghostty.SurfaceView {
     /// the kernel's scrollbar state (true until the first report).
     func isScrolledToBottom() -> Bool {
         scrollbar?.isAtBottom ?? true
-    }
-
-    /// Top window padding in view points (config window-padding-y);
-    /// content rows start below it.
-    static func windowPaddingY() -> Double {
-        guard let config = Ghostty.App.shared.config else { return 2 }
-        var value: UInt32 = 2
-        let key = "window-padding-y"
-        _ = withUnsafeMutablePointer(to: &value) { ptr in
-            ghostty_config_get(config, ptr, key, UInt(key.count))
-        }
-        return Double(value)
     }
 }

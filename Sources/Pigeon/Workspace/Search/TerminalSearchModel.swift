@@ -178,11 +178,12 @@ final class TerminalSearchModel: ObservableObject {
 
         let cell = view.cellSize
         guard cell.width > 0, cell.height > 0 else { return }
-        let originX = viewport.originX
-        let originY = Ghostty.SurfaceView.windowPaddingY()
+        let origin = view.gridOrigin
+        let originX = Double(origin.x)
+        let originY = Double(origin.y)
 
         var rects: [CGRect] = []
-        for (row, line) in viewport.text.components(separatedBy: "\n").enumerated() {
+        for (row, line) in viewport.components(separatedBy: "\n").enumerated() {
             for (col, length) in Self.matches(of: query, in: line) {
                 rects.append(CGRect(
                     x: originX + Double(col) * cell.width,

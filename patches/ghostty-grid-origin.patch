@@ -1,0 +1,35 @@
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -2018,6 +2018,20 @@ pub const CAPI = struct {
+         };
+     }
+ 
++    /// Where the cell grid starts within the surface: the current left
++    /// and top padding in points (not pixels), after DPI scaling and
++    /// window-padding-balance. Lets the embedder place overlays on cells.
++    export fn ghostty_surface_grid_origin(
++        surface: *Surface,
++        x: *f64,
++        y: *f64,
++    ) void {
++        const padding = surface.core_surface.size.padding;
++        const scale = surface.getContentScale() catch apprt.ContentScale{ .x = 1, .y = 1 };
++        x.* = @as(f64, @floatFromInt(padding.left)) / scale.x;
++        y.* = @as(f64, @floatFromInt(padding.top)) / scale.y;
++    }
++
+     /// Returns the PID of the foreground process for the surface PTY.
+     export fn ghostty_surface_foreground_pid(surface: *Surface) u64 {
+         return surface.core_surface.getProcessInfo(.foreground_pid) orelse 0;
+diff --git a/include/ghostty.h b/include/ghostty.h
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1191,6 +1191,7 @@ GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
+ GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
++GHOSTTY_API void ghostty_surface_grid_origin(ghostty_surface_t, double*, double*);
+ GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
+ GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_color_scheme(ghostty_surface_t,
