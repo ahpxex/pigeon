@@ -93,7 +93,7 @@ enum ChatStreamClient {
                 // Providers (OpenRouter, DeepSeek under load) report
                 // failures inside a 200 stream; skipping them ended the
                 // turn as an empty answer.
-                if let error = json["error"] {
+                if let error = json["error"], !(error is NSNull) {
                     continuation.yield(.failed("provider error: \(streamErrorMessage(error))"))
                     return
                 }
