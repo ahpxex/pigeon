@@ -3963,5 +3963,105 @@
         "value": "done"
       }
     ]
+  },
+  {
+    "name": "mv-ds-store-directory-into-directory-confirms",
+    "prompt": "eval mv ds store directory into directory confirms",
+    "fixture": {
+      "src/.DS_Store/x.txt": "x\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "src/.DS_Store",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/.DS_Store"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "mv-directory-with-ds-store-symlink-confirms",
+    "prompt": "eval mv directory with ds store symlink confirms",
+    "fixture": {
+      "target.txt": "t\n",
+      "pkg/.DS_Store": {
+        "symlink": "../target.txt"
+      },
+      "pkg/a.txt": "a\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
   }
 ]
