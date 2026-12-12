@@ -14,7 +14,9 @@ import Network
 ///   to assert conversation memory;
 /// - a turn with `echo_tool_results: true` replies with the tool results
 ///   of this request's last round, one "tool_result: <content>" line
-///   each — used to assert what the model was actually shown.
+///   each — used to assert what the model was actually shown;
+/// - a turn with `echo_screen: true` replies "screen:" followed by the
+///   terminal screen context from the system prompt (or "(none)").
 ///
 /// SSE text goes out in 7-char chunks so markdown tokens split across
 /// deltas, exercising the streaming renderer.
@@ -58,6 +60,12 @@ final class MockLLM {
         var turn = pickTurn(prompt: prompt, round: rounds)
         if turn["echo_user_count"] as? Bool == true {
             turn["text"] = "user_count=\(userCount)\n"
+        }
+        if turn["echo_screen"] as? Bool == true {
+            let system = messages.first { $0["role"] as? String == "system" }?["content"] as? String ?? ""
+            let marker = "is probably here):\n"
+            turn["text"] = system.range(of: marker).map { "screen:\n" + system[$0.upperBound...] + "\n" }
+                ?? "screen: (none)\n"
         }
         if turn["echo_tool_results"] as? Bool == true {
             let results = messages.dropFirst(lastUser + 1).reversed()

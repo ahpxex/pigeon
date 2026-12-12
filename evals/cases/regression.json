@@ -379,6 +379,38 @@
     ]
   },
   {
+    "name": "screen-context-is-the-tail",
+    "prompt": "what does the screen show right now",
+    "screen": "seq 1 3000; echo screen-marker-$((6*7))",
+    "turns": [
+      {
+        "echo_screen": true
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "screen-marker-42"
+      },
+      {
+        "type": "regex",
+        "value": "(?m)^3000$"
+      },
+      {
+        "type": "not_contains",
+        "value": "\n2900\n"
+      },
+      {
+        "type": "max_lines",
+        "n": 61
+      },
+      {
+        "type": "not_contains",
+        "value": "screen: (none)"
+      }
+    ]
+  },
+  {
     "name": "run-command-pipeline",
     "prompt": "eval run command pipeline",
     "fixture": {

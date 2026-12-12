@@ -49,6 +49,7 @@ schema（JSON，见 `cases/*.json`）：
   `{"echo_user_count": true}`（回 `user_count=N`，测记忆）。`{"echo_tool_results": true}`（把本请求最后一轮的工具结果逐条回成
   `tool_result: <content>`，断言模型实际看到了什么）。不带 `turns` 的是 live
   用例，需 `--live` 才跑。
+- `screen`：先开一个真实 tab 跑这条命令，再以该 tab 的 surface 发 `/ask`（app 附上它的真实屏幕尾部）；配合 `{"echo_screen": true}` 回合（回 `screen:` + 系统提示里的屏幕上下文）断言。
 - `fixture`：造临时 cwd。值为字符串=文件内容；`{"repeat":"x","n":20000}` 生成大文件；
   `{"base64":"..."}` 写原始字节（二进制、非 UTF-8 文本）；
   键以 `/` 结尾建目录。

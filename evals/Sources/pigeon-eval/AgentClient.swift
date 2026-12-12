@@ -10,11 +10,14 @@ enum AgentClient {
     static let driverPort = Int(ProcessInfo.processInfo.environment["PIGEON_DRIVER_PORT"] ?? "8790") ?? 8790
 
     static func driver(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+        try await driver(method, path, raw: body.map { try JSONSerialization.data(withJSONObject: $0) })
+    }
+
+    /// Driver call with a non-JSON body (/input/text takes raw text).
+    static func driver(_ method: String, _ path: String, raw body: Data?) async throws -> [String: Any] {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(driverPort)\(path)")!)
         request.httpMethod = method
-        if let body {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
+        request.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1

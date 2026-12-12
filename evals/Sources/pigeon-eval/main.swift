@@ -86,6 +86,17 @@ func runCases(
             if fixtureSpec != nil { try? FileManager.default.removeItem(atPath: cwd) }
         }
 
+        // `screen`: run this command in a fresh real tab and ask as that
+        // tab, so the app attaches its actual screen tail as context.
+        var screenTab: (id: String, surface: String)?
+        if let command = testCase["screen"] as? String {
+            do {
+                screenTab = try await openScreenTab(running: command)
+            } catch {
+                results.append(CaseResult(name: name, seconds: 0, failures: ["screen tab: \(error)"], raw: ""))
+                continue
+            }
+        }
         let started = Date()
         var failures: [String]
         var raw = ""
@@ -97,7 +108,8 @@ func runCases(
                 cwd: cwd,
                 timeout: args.timeout,
                 confirm: testCase["confirm"] as? String ?? "deny",
-                surface: (testCase["surface"] as? String).map { "\($0)-\(runID)" },
+                surface: screenTab?.surface
+                    ?? (testCase["surface"] as? String).map { "\($0)-\(runID)" },
                 disconnectAfter: testCase["disconnect_after"] as? String)
             raw = response.raw
             // After a disconnect, give anything that (wrongly) keeps
@@ -115,12 +127,31 @@ func runCases(
             failures = ["request error: \(error.localizedDescription)"]
         }
         let seconds = Date().timeIntervalSince(started)
+        if let screenTab {
+            _ = try? await AgentClient.driver("POST", "/tabs/close", body: ["id": screenTab.id])
+        }
 
         print("  \(failures.isEmpty ? "PASS" : "FAIL") \(name) (\(String(format: "%.1f", seconds))s)")
         for failure in failures { print("       ✗ \(failure)") }
         results.append(CaseResult(name: name, seconds: seconds, failures: failures, raw: raw))
     }
     return results
+}
+
+/// A new tab that has run `command`; its surface id makes /ask read
+/// this tab's screen.
+func openScreenTab(running command: String) async throws -> (id: String, surface: String) {
+    let created = try await AgentClient.driver("POST", "/tabs/new")
+    guard let id = created["id"] as? String else { throw EvalError("no tab id") }
+    let state = try await AgentClient.driver("GET", "/state")
+    let tabs = state["tabs"] as? [[String: Any]] ?? []
+    guard let surface = tabs.first(where: { $0["id"] as? String == id })?["surface"] as? String
+    else { throw EvalError("new tab has no surface") }
+    try await Task.sleep(nanoseconds: 1_500_000_000)  // shell prompt
+    _ = try await AgentClient.driver("POST", "/input/text", raw: Data(command.utf8))
+    _ = try await AgentClient.driver("POST", "/input/key", body: ["key": "enter"])
+    try await Task.sleep(nanoseconds: 1_500_000_000)  // output settles
+    return (id, surface)
 }
 
 // MARK: - Main
