@@ -407,6 +407,7 @@ enum GitPolicy {
                 throw PolicyRejection(reason: "git \(sub) -\(letter) can run arbitrary programs; not allowed")
             }
         }
+        if sub == "clone" { try validateClone(invocation.arguments) }
     }
 
     /// Why this mutating call needs the user's yes, or nil when it can be

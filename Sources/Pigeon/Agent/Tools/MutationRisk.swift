@@ -23,12 +23,16 @@ enum MutationRisk {
         case "git":
             guard let invocation = try? GitPolicy.invocation(args) else { return nil }
             if let reason = GitPolicy.confirmationReason(invocation, cwd: cwd) { return reason }
-            // Subcommands that write to paths they're given: clone's
-            // target directory (every operand after the repository — an
-            // option value judged as a path is harmless), git mv's paths.
+            // Subcommands that write to paths they're given: everything
+            // clone creates (including the directory it names itself),
+            // git mv's paths.
             let placed: [String]
             switch invocation.subcommand {
-            case "clone": placed = Array(operands(invocation.arguments).dropFirst())
+            case "clone":
+                guard let paths = GitPolicy.clonePaths(invocation.arguments, cwd: cwd) else {
+                    return "writes to a location that couldn't be determined"
+                }
+                placed = paths
             case "mv": placed = operands(invocation.arguments)
             default: placed = []
             }

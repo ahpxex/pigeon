@@ -2300,5 +2300,225 @@
         "value": "after.txt"
       }
     ]
+  },
+  {
+    "name": "git-clone-derived-hidden-dir-confirms",
+    "prompt": "eval clone derived name",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "https://127.0.0.1:1/team/.ssh"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "-b",
+                  "main",
+                  "https://127.0.0.1:1/.config/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--bare",
+                  "user@127.0.0.1:.hooks"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "derived names caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "[confirm-request]",
+        "n": 3
+      },
+      {
+        "type": "count",
+        "value": "hidden path",
+        "n": 3
+      },
+      {
+        "type": "contains",
+        "value": "derived names caught"
+      }
+    ]
+  },
+  {
+    "name": "git-clone-separate-git-dir-outside-confirms",
+    "prompt": "eval clone separate git dir",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--separate-git-dir",
+                  "../elsewhere",
+                  "https://127.0.0.1:1/x.git",
+                  "repo"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--separate-git-dir=.git-store",
+                  "https://127.0.0.1:1/x.git"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "git dirs caught\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "[confirm-request]",
+        "n": 2
+      },
+      {
+        "type": "contains",
+        "value": "outside the working directory"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path (.git-store)"
+      },
+      {
+        "type": "contains",
+        "value": "git dirs caught"
+      }
+    ]
+  },
+  {
+    "name": "git-clone-options-allowlisted",
+    "prompt": "eval clone options",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--depth",
+                  "1",
+                  "-b",
+                  "main",
+                  "https://127.0.0.1:1/x.git"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--bogus",
+                  "https://127.0.0.1:1/x.git",
+                  "y"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "https://127.0.0.1:1/a.git",
+                  "b",
+                  "c"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--sep=../out",
+                  "https://127.0.0.1:1/x.git",
+                  "y"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "clone options checked\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 3
+      },
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "clone options checked"
+      }
+    ]
   }
 ]
