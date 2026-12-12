@@ -13,16 +13,19 @@ settings:
 packages:
   HighlightSwift:
     url: https://github.com/appstefan/HighlightSwift
-    from: 1.1.0
+    exactVersion: 1.1.0
+  # Pinned to a revision: upstream main is what we built against, but a
+  # branch reference re-resolves on every fresh build (CI releases) and
+  # makes them unreproducible.
   MarkdownUI:
     url: https://github.com/gonzalezreal/swift-markdown-ui
-    branch: main
+    revision: 8371aeb32f35795a9e559029fb08613355733626
   SwiftGitX:
     url: https://github.com/ibrahimcetin/SwiftGitX
     exactVersion: 0.4.0
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    from: 2.10.1
+    exactVersion: 2.10.1
 
 targets:
   Pigeon:
