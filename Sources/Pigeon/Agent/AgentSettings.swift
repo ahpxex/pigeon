@@ -39,6 +39,14 @@ final class AgentSettings: ObservableObject {
         }
     }
 
+    /// The provider the built-in agent and AI tab titles use: the default
+    /// one, or the first configured if the default is gone. Both features
+    /// must resolve it the same way, or titles silently stop while /ask
+    /// still works.
+    var activeProvider: AgentProvider? {
+        providers.first(where: { $0.id == defaultProviderID }) ?? providers.first
+    }
+
     private let defaults = UserDefaults.standard
 
     /// Built-in provider IDs are fixed constants: the credentials entry for a

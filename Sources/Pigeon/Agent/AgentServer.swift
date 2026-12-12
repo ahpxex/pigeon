@@ -187,9 +187,7 @@ final class AgentServer {
         prompt: String, cwd: String, surfaceID: String?, connection: NWConnection
     ) async {
         let agent = AgentSettings.shared
-        guard let provider = agent.providers.first(where: { $0.id == agent.defaultProviderID })
-                ?? agent.providers.first
-        else {
+        guard let provider = agent.activeProvider else {
             sendChunk(connection, "pigeon: no AI provider configured (Settings → Agent)\n")
             finishChunks(connection)
             return

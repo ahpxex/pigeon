@@ -65,8 +65,25 @@ final class TabTitleSummarizer {
         var newRequests: [String]
     }
 
+    /// The model a title request goes to, resolved before anything else
+    /// so a tick with no usable provider costs nothing.
+    private struct TitleModel {
+        var provider: AgentProvider
+        var apiKey: String
+    }
+
     private var states: [UUID: TabState] = [:]
     private var timer: Timer?
+
+    private static func titleModel() -> TitleModel? {
+        let agent = AgentSettings.shared
+        guard let provider = agent.activeProvider,
+              !provider.effectiveTitleModel.isEmpty
+        else { return nil }
+        let key = agent.apiKey(for: provider)
+        guard !key.isEmpty else { return nil }
+        return TitleModel(provider: provider, apiKey: key)
+    }
 
     private init() {}
 
@@ -85,13 +102,17 @@ final class TabTitleSummarizer {
         guard !state.inFlight,
               Date().timeIntervalSince(state.lastRequestAt) >= Self.manualDebounce
         else { return }
+        guard let model = Self.titleModel() else {
+            Ghostty.logger.info("tab title: no provider with a title model and API key")
+            return
+        }
         let content = Self.screenTail(of: tab)
         guard !content.isEmpty else { return }
         // A manual summary also covers the pending submission, if any.
         state.summarizedSubmitCount =
             TabActivityMonitor.shared.activity(for: tab.id)?.submitCount ?? 0
         // The user explicitly asked: never gated.
-        request(tab, content: content, state: state, judge: nil)
+        request(tab, model: model, content: content, state: state, judge: nil)
     }
 
     /// Driver /titles/state: per-tab bookkeeping for tests.
@@ -145,6 +166,9 @@ final class TabTitleSummarizer {
         guard AppSettings.shared.aiTabTitles else { return }
         let tabs = TabManager.all.flatMap(\.tabs)
         states = states.filter { id, _ in tabs.contains { $0.id == id } }
+        // No usable model: leave every pending submission pending (it is
+        // titled once a key is configured) without reading any screen.
+        guard let model = Self.titleModel() else { return }
 
         for tab in tabs {
             var state = states[tab.id] ?? TabState()
@@ -164,20 +188,14 @@ final class TabTitleSummarizer {
                 for: tab, activity: activity,
                 summarizedThrough: state.summarizedSubmitCount)
             state.summarizedSubmitCount = activity.submitCount
-            request(tab, content: content, state: state, judge: judge)
+            request(tab, model: model, content: content, state: state, judge: judge)
         }
     }
 
     private func request(
-        _ tab: TerminalTab, content: String, state: TabState, judge: JudgeInput?
+        _ tab: TerminalTab, model: TitleModel, content: String,
+        state: TabState, judge: JudgeInput?
     ) {
-        let agent = AgentSettings.shared
-        guard let provider = agent.providers.first(where: { $0.id == agent.defaultProviderID }),
-              !provider.effectiveTitleModel.isEmpty
-        else { return }
-        let key = agent.apiKey(for: provider)
-        guard !key.isEmpty else { return }
-
         var state = state
         state.inFlight = true
         state.lastRequestAt = Date()
@@ -202,7 +220,7 @@ final class TabTitleSummarizer {
 
             self?.update(tab) { $0.titleRequests += 1 }
             let title = await Self.requestTitle(
-                provider: provider, apiKey: key,
+                provider: model.provider, apiKey: model.apiKey,
                 content: content, submits: submits, previousTitle: previousTitle)
             guard let self, let tab else { return }
             self.update(tab) { $0.inFlight = false }
@@ -274,9 +292,23 @@ final class TabTitleSummarizer {
             messages: [.system(system), .user(user)],
             tools: []
         )) {
-            if case .completed(let completed, _, _) = event { text = completed }
+            switch event {
+            case .completed(let completed, _, _):
+                text = completed
+            case .failed(let message):
+                // Not retried (one request per submission); the log is
+                // the only trace of why a tab kept its old title.
+                Ghostty.logger.error(
+                    "tab title: \(provider.name, privacy: .public) \(provider.effectiveTitleModel, privacy: .public) failed: \(message, privacy: .public)")
+            default:
+                break
+            }
         }
-        return sanitize(text)
+        let title = sanitize(text)
+        if title == nil, text != nil {
+            Ghostty.logger.info("tab title: model returned no usable title")
+        }
+        return title
     }
 
     /// Model output → displayable title: first line only, unwrapped from
