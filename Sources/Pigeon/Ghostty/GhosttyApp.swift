@@ -402,7 +402,10 @@ extension Ghostty {
                 guard target.tag == GHOSTTY_TARGET_SURFACE,
                       let view = surfaceView(of: target.target.surface)
                 else { return false }
-                DispatchQueue.main.async { view.window?.close() }
+                // performClose, not close(): it goes through
+                // windowShouldClose, so a running process still gets the
+                // close confirmation and the tabs are released.
+                DispatchQueue.main.async { view.window?.performClose(nil) }
                 return true
 
             default:
