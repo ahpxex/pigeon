@@ -120,10 +120,7 @@ struct CommandPalette: View {
                     }
                 }
                 .onAppear {
-                    model.rebuild()
-                }
-                .onChange(of: model.query) { _ in
-                    model.rebuild()
+                    model.open()
                 }
             }
         }
@@ -184,9 +181,34 @@ struct CommandPalette: View {
 /// ObservableObject so the NSTextField bridge can drive it directly.
 @MainActor
 final class PaletteModel: ObservableObject {
-    @Published var query = ""
+    /// Every change rebuilds the list once and puts the selection back
+    /// on the best match.
+    @Published var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            selectionIndex = 0
+            rebuild()
+        }
+    }
     @Published var items: [CommandPalette.Item] = []
     @Published var selectionIndex = 0
+
+    /// zoxide's list, fetched once per opening (in the background) rather
+    /// than by a subprocess on every keystroke.
+    private var recentDirectories: [String] = []
+
+    /// The palette appeared: list what's known now, then add the recent
+    /// directories when zoxide answers.
+    func open() {
+        rebuild()
+        Task {
+            let recents = await Task.detached(priority: .userInitiated) {
+                Self.zoxideDirectories()
+            }.value
+            recentDirectories = recents
+            rebuild()
+        }
+    }
 
     /// Rebuild the item list: tab rows first, then recent directories
     /// (zoxide), then built-in actions, filtered by the query when
@@ -230,13 +252,13 @@ final class PaletteModel: ObservableObject {
 
     /// zoxide's frecency-ranked directories (its own database, same
     /// data `z`/`zi` use). Nil when zoxide isn't installed.
-    private static var zoxidePath: String? {
+    nonisolated private static var zoxidePath: String? {
         ["/opt/homebrew/bin/zoxide", "/usr/local/bin/zoxide"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    private var recentDirectories: [String] {
-        guard let zoxide = Self.zoxidePath else { return [] }
+    nonisolated private static func zoxideDirectories() -> [String] {
+        guard let zoxide = zoxidePath else { return [] }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: zoxide)
         process.arguments = ["query", "-l", "--score"]
@@ -385,7 +407,6 @@ private struct PaletteField: NSViewRepresentable {
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
             model.query = field.stringValue
-            model.rebuild()
         }
 
         func control(
