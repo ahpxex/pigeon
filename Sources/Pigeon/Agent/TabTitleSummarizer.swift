@@ -27,8 +27,8 @@ import Foundation
 final class TabTitleSummarizer {
     static let shared = TabTitleSummarizer()
 
-    /// How often tabs are checked (locally, no network) for the
-    /// auto-summarize condition.
+    /// How often tabs are checked for the auto-summarize condition. The
+    /// check itself is local; a request goes out only when it holds.
     private static let tickInterval: TimeInterval = 5
     /// A submission counts once hooks have reported this much busy time
     /// for it, filtering out accidental or immediately-cancelled prompts.

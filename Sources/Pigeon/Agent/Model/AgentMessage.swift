@@ -60,10 +60,10 @@ struct ToolCallRequest: Codable, Identifiable {
     var function: FunctionCall
 }
 
-/// Why an assistant turn stopped.
+/// Why an agent run ended. Tool calls never end a run — the loop runs
+/// them and asks the model again.
 enum StopReason: String {
     case done          // natural end of answer
-    case toolCalls     // model wants tools executed
     case aborted       // cancelled by the caller
     case error         // request/stream failure (message in event)
 }

@@ -263,7 +263,7 @@ final class AgentServer {
                 // reconnect directly, like native command output.
                 flushRenderer()
                 switch reason {
-                case .done, .toolCalls:
+                case .done:
                     if let surfaceID {
                         ConversationMemory.shared.append(
                             surface: surfaceID,
