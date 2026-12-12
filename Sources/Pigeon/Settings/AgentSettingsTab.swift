@@ -48,6 +48,7 @@ private struct ProviderSection: View {
     @State private var fetching = false
     @State private var fetchError: String? = nil
     @State private var autoFetchTask: Task<Void, Never>? = nil
+    @State private var fetchTask: Task<Void, Never>? = nil
 
     var body: some View {
         Section(provider.isBuiltin ? provider.name : "Custom Provider") {
@@ -60,18 +61,12 @@ private struct ProviderSection: View {
                     }
             }
 
-            SecureField("API key", text: $apiKey, prompt: Text("Stored in \(AppVariant.configDirectoryDisplayPath)"))
-                .onSubmit { agent.setAPIKey(apiKey, for: provider) }
-                .onChange(of: apiKey) { newValue in
-                    // Compare against the stored key BEFORE writing so the
-                    // onAppear echo doesn't refetch on every settings open.
-                    let stored = agent.apiKey(for: provider)
-                    agent.setAPIKey(newValue, for: provider)
-                    let effective = agent.apiKey(for: provider)
-                    if effective != stored, !effective.isEmpty {
-                        scheduleAutoFetch()
-                    }
-                }
+            APIKeyField(
+                title: "API key",
+                text: $apiKey,
+                load: { agent.apiKey(for: provider) },
+                save: { agent.setAPIKey($0, for: provider) },
+                onKeyChanged: refreshModels)
             if let error = agent.credentialsError {
                 Text(error)
                     .font(.caption)
@@ -177,15 +172,31 @@ private struct ProviderSection: View {
             })
     }
 
+    /// Fetch the model list. A newer fetch (key or URL changed again)
+    /// supersedes an older one; the result is applied to the provider as
+    /// it is when the response arrives, so edits made meanwhile (name,
+    /// model choice) survive, and a list from a URL that has since
+    /// changed is dropped.
     private func refreshModels() {
+        guard let requested = agent.providers.first(where: { $0.id == provider.id })
+        else { return }
+        fetchTask?.cancel()
         fetching = true
         fetchError = nil
-        Task { @MainActor in
-            defer { fetching = false }
-            guard var current = agent.providers.first(where: { $0.id == provider.id })
-            else { return }
+        fetchTask = Task { @MainActor in
+            let result: Result<[String], Error>
             do {
-                let models = try await agent.fetchModels(for: current)
+                result = .success(try await agent.fetchModels(for: requested))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }  // the newer fetch owns the state
+            fetching = false
+            guard var current = agent.providers.first(where: { $0.id == provider.id }),
+                  current.baseURL == requested.baseURL
+            else { return }
+            switch result {
+            case .success(let models):
                 current.models = models
                 if !models.contains(current.selectedModel) {
                     current.selectedModel = models.first ?? ""
@@ -194,7 +205,7 @@ private struct ProviderSection: View {
                     current.titleModel = nil
                 }
                 agent.update(current)
-            } catch {
+            case .failure(let error):
                 fetchError = error.localizedDescription
             }
         }

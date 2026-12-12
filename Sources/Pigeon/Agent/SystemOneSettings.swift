@@ -87,7 +87,12 @@ final class SystemOneSettings: ObservableObject {
     }
 
     func refreshModels() async -> String? {
-        switch await SystemOneClient.listModels(baseURL: Self.baseURL, apiKey: apiKey) {
+        let key = apiKey
+        let result = await SystemOneClient.listModels(baseURL: Self.baseURL, apiKey: key)
+        // Superseded (cancelled, or the key changed meanwhile): the list
+        // belongs to a key that is no longer the stored one.
+        guard !Task.isCancelled, key == apiKey else { return nil }
+        switch result {
         case .success(let names):
             models = names
             if !names.contains(model) {

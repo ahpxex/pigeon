@@ -11,18 +11,16 @@ struct DecisionModelSection: View {
     @State private var fetching = false
     @State private var fetchError: String?
     @State private var autoFetchTask: Task<Void, Never>?
+    @State private var fetchTask: Task<Void, Never>?
 
     var body: some View {
         Section {
-            SecureField("TypeSafe API key", text: $apiKey,
-                        prompt: Text("Stored in \(AppVariant.configDirectoryDisplayPath)"))
-                .onChange(of: apiKey) { newValue in
-                    let stored = settings.apiKey
-                    settings.apiKey = newValue
-                    if settings.apiKey != stored, !settings.apiKey.isEmpty {
-                        scheduleFetch()
-                    }
-                }
+            APIKeyField(
+                title: "TypeSafe API key",
+                text: $apiKey,
+                load: { settings.apiKey },
+                save: { settings.apiKey = $0 },
+                onKeyChanged: refresh)
             if let error = settings.credentialsError {
                 Text(error)
                     .font(.caption)
@@ -78,7 +76,6 @@ struct DecisionModelSection: View {
         .onDisappear { autoFetchTask?.cancel() }
     }
 
-    /// Debounced so typing a key doesn't fire a request per keystroke.
     private func scheduleFetch(after delay: TimeInterval = 0.8) {
         autoFetchTask?.cancel()
         autoFetchTask = Task { @MainActor in
@@ -88,11 +85,15 @@ struct DecisionModelSection: View {
         }
     }
 
+    /// A newer refresh (the key changed again) supersedes an older one.
     private func refresh() {
+        fetchTask?.cancel()
         fetching = true
         fetchError = nil
-        Task { @MainActor in
-            fetchError = await settings.refreshModels()
+        fetchTask = Task { @MainActor in
+            let error = await settings.refreshModels()
+            guard !Task.isCancelled else { return }
+            fetchError = error
             fetching = false
         }
     }
