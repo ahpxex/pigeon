@@ -60,6 +60,10 @@ private struct WorkspaceLayout: View {
     @State private var historyOpen = false
     @State private var browserURL: URL?
     @State private var browserPreviewURL: URL?
+    /// One per open request: the browser's tree, selection and search are
+    /// view state, so a request arriving while it is already open (another
+    /// root, another file to preview) needs a fresh browser.
+    @State private var browserRequest = UUID()
     /// Browser sheet size at open time, proportional to the window
     /// (slightly smaller, so the sheet reads as "of this window").
     @State private var browserSize = CGSize(width: 720, height: 520)
@@ -177,6 +181,7 @@ private struct WorkspaceLayout: View {
                     rootURL: url,
                     preferredSize: browserSize,
                     initialSelectionURL: browserPreviewURL)
+                    .id(browserRequest)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenPalette)) { note in
@@ -196,6 +201,7 @@ private struct WorkspaceLayout: View {
                 ?? tabManager.selectedTab?.surfaceView.pwd.map(URL.init(fileURLWithPath:))
                 ?? FileManager.default.homeDirectoryForCurrentUser
             browserPreviewURL = note.userInfo?["previewURL"] as? URL
+            browserRequest = UUID()
             browserSize = Self.browserSize(for: tabManager.window)
         }
         .onReceive(NotificationCenter.default.publisher(for: .pigeonOpenGit)) { note in
