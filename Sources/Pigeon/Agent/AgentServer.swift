@@ -32,8 +32,9 @@ import Security
 final class AgentServer {
     static let shared = AgentServer()
 
-    /// The bound port. Reading it starts the server if needed — surfaces
-    /// may be created before applicationDidFinishLaunching.
+    /// The bound port (0 if the server couldn't start). Reading it starts
+    /// the server if needed — surfaces may be created before
+    /// applicationDidFinishLaunching.
     var port: UInt16 {
         start()
         return boundPort
@@ -49,12 +50,18 @@ final class AgentServer {
 
     private var boundPort: UInt16 = 0
     private var listener: NWListener?
+    /// When the last start attempt failed. `port` is read for every new
+    /// surface, and a failed attempt can block up to 5 s: retry at most
+    /// this often instead of stalling each new tab.
+    private var lastFailure: Date?
+    private static let retryInterval: TimeInterval = 30
     private let queue = DispatchQueue(label: "pigeon.agent-server")
 
     private init() {}
 
     func start() {
         guard listener == nil else { return }
+        if let lastFailure, Date().timeIntervalSince(lastFailure) < Self.retryInterval { return }
         // Port 0: the kernel assigns a free ephemeral port. The port is
         // injected into each surface's environment, so nothing needs it
         // to be predictable — and a fixed range would collide when
@@ -67,6 +74,7 @@ final class AgentServer {
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         guard let listener = try? NWListener(using: params) else {
             Ghostty.logger.error("agent server: failed to create listener")
+            lastFailure = Date()
             return
         }
         self.listener = listener
@@ -96,8 +104,10 @@ final class AgentServer {
             Ghostty.logger.error("agent server: bind failed state=\(String(describing: listener.state))")
             listener.cancel()
             self.listener = nil
+            lastFailure = Date()
             return
         }
+        lastFailure = nil
         boundPort = bound.rawValue
         Ghostty.logger.info("agent server on 127.0.0.1:\(bound.rawValue)")
     }

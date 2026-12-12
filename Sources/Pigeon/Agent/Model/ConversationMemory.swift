@@ -46,4 +46,9 @@ final class ConversationMemory {
         }
         conversations[surface] = exchanges
     }
+
+    /// The tab is gone; its surface id is never reused.
+    func forget(surface: String) {
+        conversations.removeValue(forKey: surface)
+    }
 }

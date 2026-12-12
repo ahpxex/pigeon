@@ -157,6 +157,7 @@ final class TabActivityMonitor {
         AgentOutlineStore.remove(surfaceID: surfaceID)
         PermissionBroker.shared.releaseAll(surfaceID: surfaceID)
         AgentSessions.shared.remove(surfaceID: surfaceID)
+        ConversationMemory.shared.forget(surface: surfaceID)
     }
 
     /// The user is looking at this tab right now: it is selected in a
