@@ -114,6 +114,10 @@ targets:
           # signing would give every rebuild a new code identity.
           CODE_SIGN_IDENTITY: "Pigeon Dev"
           CODE_SIGN_ENTITLEMENTS: Sources/Pigeon/PigeonDebug.entitlements
+          # The automation driver (Automation/DriverServer*.swift) exists
+          # only in Debug: Release doesn't compile it at all (see the
+          # Release exclusion below).
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PIGEON_DRIVER
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: dev.ahpx.pigeon
           PIGEON_APP_NAME: Pigeon
@@ -129,6 +133,10 @@ targets:
           # notarization rejects signatures without one, and the plain
           # `build` action does not add it on its own.
           OTHER_CODE_SIGN_FLAGS: --timestamp
+          # No automation driver in the shipped app: it types into
+          # terminals and hands out the agent token. Paired with
+          # PIGEON_DRIVER in Debug.
+          EXCLUDED_SOURCE_FILE_NAMES: DriverServer*.swift
     postBuildScripts:
       # libghostty locates its runtime resources (terminfo, shell
       # integration) at Contents/Resources/{ghostty,terminfo} relative to

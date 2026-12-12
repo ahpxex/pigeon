@@ -78,7 +78,7 @@ Sources/Pigeon/
 │   ├── PermissionBroker.swift # PermissionRequest hook 挂起的审批
 │   └── HookReport.swift     #   /activity 负载解析
 ├── Automation/
-│   ├── DriverServer.swift   #   调试驱动服务（localhost HTTP，仅 dev 版 + PIGEON_DRIVER_PORT 开启）
+│   ├── DriverServer.swift   #   调试驱动服务（localhost HTTP；只编进 Debug，dev 版 + PIGEON_DRIVER_PORT 才开启）
 │   └── DriverServer+{Links,Remote,Titles,Git}.swift # 按功能拆出的路由（头注释即协议说明）
 ├── Resources/OpenMoji/      # 56 个图标 PNG
 ├── Assets.xcassets          # AppIcon
@@ -206,7 +206,7 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
 
 ## 自动化测试（驱动服务）
 
-**改 UI/交互后必须用驱动服务自测**，不要靠 AppleScript 或肉眼。app 内置一个 localhost HTTP 驱动（`Automation/DriverServer.swift` + 按功能拆出的 `DriverServer+{Links,Remote,Titles,Git}.swift`；这四个文件的头注释即该组路由的协议，主文件的协议注释缺约 20 条路由，以 `switch` 为准），**只在 dev 版（`AppVariant.isDev`）**且设了 `PIGEON_DRIVER_PORT` 时启动，只绑 127.0.0.1；生产版无论环境变量怎么设都不启动。⚠️ 驱动能往终端打字、还会经 `/agent/info` 交出 agent token，所以和 AgentServer 一样（只是不要 token）：**Host 必须精确是 `127.0.0.1:<port>`/`localhost:<port>`、不能带 Origin 头**，否则拒绝——网页可以不经预检跨域 POST text/plain，DNS rebinding 还能让它同源（curl、pigeonctl、eval harness 天然满足）。启动会等 listener 真正 ready 才报 listening（NWListener 的 bind 冲突只在 state 回调里报，否则 pigeonctl 可能在跟另一个实例说话）。`scripts/pigeonctl` 是包装——**Bun 脚本**（命令集不变；参数作为 JSON 值发送，名字/文本里有引号反斜杠也原样到达；驱动报错时打印错误信息并 exit 1；只按可执行文件路径找/停 dev 实例，绝不按名字；`scripts/pigeonctl` 不带参数打印完整用法）：
+**改 UI/交互后必须用驱动服务自测**，不要靠 AppleScript 或肉眼。app 内置一个 localhost HTTP 驱动（`Automation/DriverServer.swift` + 按功能拆出的 `DriverServer+{Links,Remote,Titles,Git}.swift`；这四个文件的头注释即该组路由的协议，主文件的协议注释缺约 20 条路由，以 `switch` 为准），**Release 根本不编译它**（project.yml：Release 的 `EXCLUDED_SOURCE_FILE_NAMES: DriverServer*.swift`，Debug 定义 `PIGEON_DRIVER` 条件，AppDelegate 的启动调用包在 `#if PIGEON_DRIVER` 里——这是"不用 #if DEBUG"约定的唯一例外：要的是二进制里没有这段代码，不是运行时行为），运行时还要 `AppVariant.isDev` 且设了 `PIGEON_DRIVER_PORT` 才启动，只绑 127.0.0.1。新加的 driver 路由文件要命名为 `DriverServer+*.swift`，否则会被编进 Release。⚠️ 驱动能往终端打字、还会经 `/agent/info` 交出 agent token，所以和 AgentServer 一样（只是不要 token）：**Host 必须精确是 `127.0.0.1:<port>`/`localhost:<port>`、不能带 Origin 头**，否则拒绝——网页可以不经预检跨域 POST text/plain，DNS rebinding 还能让它同源（curl、pigeonctl、eval harness 天然满足）。启动会等 listener 真正 ready 才报 listening（NWListener 的 bind 冲突只在 state 回调里报，否则 pigeonctl 可能在跟另一个实例说话）。`scripts/pigeonctl` 是包装——**Bun 脚本**（命令集不变；参数作为 JSON 值发送，名字/文本里有引号反斜杠也原样到达；驱动报错时打印错误信息并 exit 1；只按可执行文件路径找/停 dev 实例，绝不按名字；`scripts/pigeonctl` 不带参数打印完整用法）：
 
 ```sh
 scripts/pigeonctl launch          # 启动 dev 实例（open --env 传驱动端口；只管 dev，不碰生产版）

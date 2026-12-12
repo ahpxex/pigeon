@@ -15,7 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ActivityHooks.upgradeInstalledHooks()
         RemoteControl.shared.startIfEnabled()
         TabTitleSummarizer.shared.start()
+        #if PIGEON_DRIVER
+        // Debug builds only; Release doesn't compile the driver
+        // (project.yml: PIGEON_DRIVER / EXCLUDED_SOURCE_FILE_NAMES).
         DriverServer.shared.startIfConfigured()
+        #endif
 
         // Report appearance changes to libghostty (color-scheme OSC
         // queries) and let the theme auto-switch rewrite its palette.

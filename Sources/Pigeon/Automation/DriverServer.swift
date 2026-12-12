@@ -5,9 +5,10 @@ import Network
 import SwiftUI
 
 /// Debug automation server: lets an external agent drive Pigeon over
-/// localhost HTTP, Chrome-DevTools style. Only starts in the dev build
-/// (Pigeon Dev) with the PIGEON_DRIVER_PORT environment variable set,
-/// and only binds to 127.0.0.1.
+/// localhost HTTP, Chrome-DevTools style. Compiled into Debug builds
+/// only (project.yml excludes Automation/DriverServer*.swift from
+/// Release), starts only in the dev variant with PIGEON_DRIVER_PORT
+/// set, and only binds to 127.0.0.1.
 ///
 /// Protocol (all JSON unless noted):
 ///   GET  /state             -> {tabs: [{id, title, selected}], windowNumber, frame}
@@ -53,10 +54,10 @@ final class DriverServer {
     private var port: UInt16 = 0
 
     func startIfConfigured() {
-        // Never in the production app, whatever its environment: the
-        // driver types into terminals and hands out the agent token, and
-        // tests only ever drive the dev build. `AppVariant`, not
-        // #if DEBUG, decides (see AppVariant.swift).
+        // Second layer behind the Release exclusion: never in the
+        // production variant, whatever its environment — the driver
+        // types into terminals and hands out the agent token, and tests
+        // only ever drive the dev build.
         guard AppVariant.isDev else { return }
         guard let portString = ProcessInfo.processInfo.environment["PIGEON_DRIVER_PORT"],
               let portNumber = UInt16(portString),
