@@ -68,4 +68,4 @@ cd "$ROOT" && xcodegen generate
 
 echo ""
 echo "Setup complete. Build with:"
-echo "  xcodebuild -project Pigeon.xcodeproj -scheme Pigeon build"
+echo "  xcodebuild -project Pigeon.xcodeproj -scheme Pigeon -derivedDataPath build build"

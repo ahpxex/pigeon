@@ -119,9 +119,11 @@ vendor/                      # 全部 gitignore，由 scripts/setup.sh 重建
 ```sh
 scripts/setup.sh        # 全新 checkout 一键搞定（克隆、依赖、构建、生成工程）
 xcodegen generate       # project.yml 改了之后重新生成 Pigeon.xcodeproj
-xcodebuild -project Pigeon.xcodeproj -scheme Pigeon build
+xcodebuild -project Pigeon.xcodeproj -scheme Pigeon -derivedDataPath build build
 open build/Build/Products/Debug/Pigeon.app   # 或从 Xcode 跑
 ```
+
+⚠️ 命令行构建必须带 `-derivedDataPath build`：pigeonctl launch、eval、e2e 都只认 `build/Build/Products/Debug/` 下的 dev 实例，不带它产物进 `~/Library/Developer/Xcode/DerivedData`，测试会对着旧二进制跑、结果看起来像修复没生效（已踩过）。
 
 只改 Swift 代码时不需要重跑 zig；改了 vendor/ghostty 或升级 tag 才需要 `scripts/build-ghostty.sh`（native）/ `scripts/build-ghostty.sh universal`（发布用双架构）。
 
