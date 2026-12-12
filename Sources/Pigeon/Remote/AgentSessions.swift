@@ -31,7 +31,6 @@ final class AgentSessions {
         /// Set while the agent is blocked on a question/dialog.
         var attention: String?
         var exchanges: [Exchange] = []
-        var lastEventAt = Date()
     }
 
     enum State: String {
@@ -106,6 +105,10 @@ final class AgentSessions {
         return .current
     }
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Each waiter's timeout, cancelled when an event answers it first —
+    /// otherwise every answered long-poll leaves a task asleep for the
+    /// rest of its --wait (up to 600 s).
+    private var waiterTimeouts: [UUID: Task<Void, Never>] = [:]
 
     private init() {}
 
@@ -123,7 +126,6 @@ final class AgentSessions {
         var session = sessions[surfaceID] ?? Session(source: report.source ?? "agent")
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
-        session.lastEventAt = now
         if !report.ended {
             // Hooks normally fire while the agent owns the terminal, but
             // an agent run in the background (`claude -p … &`) reports
@@ -276,9 +278,11 @@ final class AgentSessions {
         let id = UUID()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             waiters[id] = continuation
-            Task { @MainActor [weak self] in
+            waiterTimeouts[id] = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                self?.waiters.removeValue(forKey: id)?.resume()
+                guard !Task.isCancelled, let self else { return }
+                self.waiterTimeouts.removeValue(forKey: id)
+                self.waiters.removeValue(forKey: id)?.resume()
             }
         }
         return events(after: seq)
@@ -310,6 +314,8 @@ final class AgentSessions {
         if log.count > Self.maxEvents { log.removeFirst(log.count - Self.maxEvents) }
         let pending = waiters
         waiters.removeAll()
+        for timeout in waiterTimeouts.values { timeout.cancel() }
+        waiterTimeouts.removeAll()
         for continuation in pending.values { continuation.resume() }
     }
 }

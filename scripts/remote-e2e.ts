@@ -163,6 +163,11 @@ try {
   check("send passes --words in the message through", flagged.code === 0, flagged.out + flagged.err);
   await until("flagged message echoed", async () =>
     (await screen()).includes("keep --force and --json as-text-77") ? true : undefined);
+  const escaped = await pigeon("send", shortID, "paste\u001b[201~ESCAPED-77");
+  check("send refuses control characters (ESC could end the paste)",
+    escaped.code !== 0 && (escaped.out + escaped.err).includes("control character (U+001B)"),
+    escaped.out + escaped.err);
+  check("…and nothing was typed", !(await screen()).includes("ESCAPED-77"));
   const unknownFlag = await pigeon("sessions", "--bogus");
   check("unknown options are refused, not ignored", unknownFlag.code !== 0
     && (unknownFlag.out + unknownFlag.err).includes("unknown option '--bogus'"), unknownFlag.out + unknownFlag.err);

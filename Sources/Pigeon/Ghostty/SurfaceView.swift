@@ -176,8 +176,11 @@ extension Ghostty {
         /// through (e.g. "\u{03}" for ctrl-c, "\r" for enter).
         func sendText(_ text: String) {
             guard let surface else { return }
+            // The byte length, not strlen: strlen stops at an interior NUL
+            // and silently drops the rest of the text.
+            let length = UInt(text.utf8.count)
             text.withCString { cString in
-                ghostty_surface_text(surface, cString, UInt(strlen(cString)))
+                ghostty_surface_text(surface, cString, length)
             }
         }
 

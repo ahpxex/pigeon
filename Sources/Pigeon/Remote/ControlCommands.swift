@@ -113,7 +113,7 @@ enum ControlCommands {
         case "help", "-h", "--help":
             return .ok(ControlText.help)
         case "sessions", "ls", "list", "status":
-            return context.sessions()
+            return await context.sessions()
         case "show":
             return context.show()
         case "screen":
@@ -154,7 +154,7 @@ struct ControlContext {
 
     // MARK: Read-only
 
-    func sessions() -> Response {
+    func sessions() async -> Response {
         let tabs = TabManager.all.flatMap(\.tabs)
         let agentTabs = tabs.filter { isAgentSession($0) }
         let otherTabs = tabs.filter { !isAgentSession($0) }
@@ -185,7 +185,11 @@ struct ControlContext {
         } else if !otherTabs.isEmpty {
             out += "\n\(otherTabs.count) other tab(s) without an agent (`pigeon sessions --all`).\n"
         }
-        let missingHooks = ActivityHooks.Source.allCases.filter { !ActivityHooks.isInstalled($0) }
+        // Reads the agents' config files: off the main thread, which runs
+        // the terminals.
+        let missingHooks = await Task.detached {
+            ActivityHooks.Source.allCases.filter { !ActivityHooks.isInstalled($0) }
+        }.value
         if !missingHooks.isEmpty {
             out += "\nNot tracked (Pigeon hooks not installed): "
                 + missingHooks.map(\.displayName).joined(separator: ", ")
@@ -315,6 +319,15 @@ struct ControlContext {
 
     // MARK: Actions
 
+    /// C0 (except newline and tab), DEL and C1 controls.
+    private static func isDisallowedControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0A, 0x09: return false
+        case 0x00..<0x20, 0x7F...0x9F: return true
+        default: return false
+        }
+    }
+
     func send() async -> Response {
         if let refusal = refuseInsidePigeon() { return refusal }
         guard invocation.words.count >= 2 else {
@@ -323,6 +336,13 @@ struct ControlContext {
         let message = invocation.words.dropFirst().joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return .fail(400, "the message is empty") }
+        // The text goes in as a bracketed paste: a control character
+        // has no business in a message, and ESC could end the paste early
+        // and turn the rest into keystrokes.
+        if let control = message.unicodeScalars.first(where: Self.isDisallowedControl) {
+            return .fail(400, "the message contains a control character "
+                + "(U+\(String(format: "%04X", control.value))); send plain text")
+        }
         guard message.count <= 20_000 else { return .fail(400, "the message is too long (20000 characters max)") }
         guard let tab = resolveTab() else { return tabError() }
         if let problem = typingProblem(tab) { return problem }

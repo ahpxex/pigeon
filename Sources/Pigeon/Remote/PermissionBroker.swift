@@ -71,6 +71,8 @@ final class PermissionBroker: ObservableObject {
         /// turn was interrupted.
         case agent
         case timeout
+        /// The tab (and its agent) went away with the request pending.
+        case tabClosed
 
         var label: String {
             switch self {
@@ -78,6 +80,7 @@ final class PermissionBroker: ObservableObject {
             case .remote: return "remotely"
             case .agent: return "in the terminal"
             case .timeout: return "after timing out"
+            case .tabClosed: return "because the tab was closed"
             }
         }
     }
@@ -129,7 +132,7 @@ final class PermissionBroker: ObservableObject {
     /// Release every request of a surface (its tab closed).
     func releaseAll(surfaceID: String) {
         for request in requests(for: surfaceID) {
-            resolve(id: request.id, decision: .release, by: .agent)
+            resolve(id: request.id, decision: .release, by: .tabClosed)
         }
     }
 
