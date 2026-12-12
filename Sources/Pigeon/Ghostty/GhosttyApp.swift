@@ -318,6 +318,17 @@ extension Ghostty {
                 }
                 return true
 
+            case GHOSTTY_ACTION_SCROLLBAR:
+                guard target.tag == GHOSTTY_TARGET_SURFACE,
+                      let view = surfaceView(of: target.target.surface)
+                else { return false }
+                let v = action.action.scrollbar
+                let scrollbar = Scrollbar(total: v.total, offset: v.offset, length: v.len)
+                DispatchQueue.main.async {
+                    if view.scrollbar != scrollbar { view.scrollbar = scrollbar }
+                }
+                return true
+
             case GHOSTTY_ACTION_MOUSE_SHAPE:
                 guard target.tag == GHOSTTY_TARGET_SURFACE,
                       let view = surfaceView(of: target.target.surface)

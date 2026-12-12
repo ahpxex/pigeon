@@ -32,6 +32,17 @@ enum Ghostty {
         }
     }
 
+    /// The kernel's scroll position (GHOSTTY_ACTION_SCROLLBAR), in rows:
+    /// `total` rows in the screen (scrollback + active area), the
+    /// viewport starting at row `offset` and `length` rows tall.
+    struct Scrollbar: Equatable {
+        var total: UInt64
+        var offset: UInt64
+        var length: UInt64
+
+        var isAtBottom: Bool { offset + length >= total }
+    }
+
     /// Which tabs a close_tab keybinding asks to close, relative to the
     /// tab whose surface fired it (close_tab, close_tab:other,
     /// close_tab:right).

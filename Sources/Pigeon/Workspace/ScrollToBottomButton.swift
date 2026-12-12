@@ -5,11 +5,11 @@ import SwiftUI
 /// whenever the viewport isn't at the live bottom (user scrolled up, or
 /// a message-history jump landed mid-scrollback), disappears at the
 /// bottom. Clicking scrolls back down. One instance per tab, overlaid
-/// on the terminal area.
+/// on the terminal area. Driven by the kernel's scrollbar reports — no
+/// polling.
 struct ScrollToBottomButton: View {
     @ObservedObject var tab: TerminalTab
     @State private var visible = false
-    @State private var sampler: Timer?
 
     var body: some View {
         VStack {
@@ -35,29 +35,14 @@ struct ScrollToBottomButton: View {
                 .help("Scroll to bottom")
                 .transition(.opacity)
             }
-            // Non-empty content keeps onAppear firing (an empty Group
-            // in an overlay never appears).
             Color.clear.frame(height: 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(visible)
-        .onAppear { startSampling() }
-        .onDisappear { sampler?.invalidate(); sampler = nil }
-        .animation(.easeOut(duration: 0.15), value: visible)
-    }
-
-    /// Poll the scroll position while this tab's surface is visible —
-    /// cheap (two small text dumps every 0.5s) and entirely local; the
-    /// kernel has no scroll-position callback to subscribe to.
-    private func startSampling() {
-        sampler?.invalidate()
-        let timer = Timer(timeInterval: 0.5, repeats: true) { _ in
-            Task { @MainActor in
-                let atBottom = tab.surfaceView.isScrolledToBottom()
-                if atBottom != !visible { visible = !atBottom }
-            }
+        .onReceive(tab.surfaceView.$scrollbar) { scrollbar in
+            let show = !(scrollbar?.isAtBottom ?? true)
+            if show != visible { visible = show }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        sampler = timer
+        .animation(.easeOut(duration: 0.15), value: visible)
     }
 }

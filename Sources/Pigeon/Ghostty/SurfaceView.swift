@@ -20,6 +20,9 @@ extension Ghostty {
         /// Terminal cell size in points (CELL_SIZE action). The window
         /// uses it as resize increments so resizing snaps to the grid.
         @Published var cellSize: NSSize = .zero
+        /// Pushed by the kernel after every frame that moved it (scroll,
+        /// output growing the scrollback, resize).
+        @Published var scrollbar: Ghostty.Scrollbar?
 
         /// Preferred initial content size in points (INITIAL_SIZE action,
         /// derived from window-width/height in cells). Applied once when
