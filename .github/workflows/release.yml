@@ -52,18 +52,8 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - name: Install pinned zig (scripts/toolchain.env) and xcodegen
-        run: |
-          # Exactly the version and bytes toolchain.env names — Homebrew's
-          # zig moves on to new minor versions Ghostty can't build with.
-          . scripts/toolchain.env
-          brew install xcodegen
-          TARBALL="zig-aarch64-macos-$ZIG_VERSION.tar.xz"
-          curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
-            "https://ziglang.org/download/$ZIG_VERSION/$TARBALL"
-          echo "$ZIG_MACOS_ARM64_SHA256  $RUNNER_TEMP/$TARBALL" | shasum -a 256 -c -
-          tar -xJf "$RUNNER_TEMP/$TARBALL" -C "$RUNNER_TEMP"
-          echo "ZIG=$RUNNER_TEMP/zig-aarch64-macos-$ZIG_VERSION/zig" >> "$GITHUB_ENV"
+      - name: Toolchain
+        uses: ./.github/actions/toolchain
 
       - name: Build libghostty + deps, generate project
         run: |

@@ -150,6 +150,8 @@ scripts/release.sh --no-notarize                                # 只签名，�
 
 CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch` 是不发布的干跑，产物进 run artifacts）跑的是同一个 `release.sh`，凭据来自 secrets（2026-09-07 已全部设好）：`MACOS_CERTIFICATE_P12`/`MACOS_CERTIFICATE_PASSWORD`（Developer ID 身份导出的 .p12，base64；`scripts/export-signing-identity.swift` 从钥匙串单独导出这一个身份——`security export` 做不到只导一个）、`APPLE_NOTARY_KEY_P8`/`APPLE_NOTARY_KEY_ID`/`APPLE_NOTARY_ISSUER`（App Store Connect API key "Pigeon Notarization"）、`SPARKLE_ED_PRIVATE_KEY`。任一缺失即失败——不再退回 ad-hoc 签名发布。所有这些凭据的原件都在 1Password Private vault（"Pigeon Notarization (App Store Connect API Key)"、"Pigeon Developer ID Application (signing identity p12)"），.p8 只能从 Apple 下载一次，丢了要重新生成 key。
 
+日常 CI（`.github/workflows/ci.yml`）：push 到 main 和每个 PR 都跑 setup.sh → Debug 不签名编译（`CODE_SIGNING_ALLOWED=NO`，runner 上没有 "Pigeon Dev" 身份）→ `scripts/unit-tests`；`vendor/` 按 toolchain.env/patches/构建脚本的哈希缓存。eval 和 e2e 要 GUI 实例，只在本地跑。安装钉死 zig 的步骤是两个 workflow 共用的 composite action `.github/actions/toolchain`。
+
 要点（都踩过或对着公证要求核过，别改回去）：
 - **entitlements 按配置分两份**：`Pigeon.entitlements`（Release）= Ghostty 那套 TCC 代理项（apple-events/camera/mic/通讯录/日历/定位/照片——终端是子进程的"责任进程"，hardened runtime 下没声明就直接拒绝），配套的 NS*UsageDescription 在 project.yml。`PigeonDebug.entitlements` 多一条 `cs.disable-library-validation`：自签证书没有 Team ID，Xcode 的 debug dylib 拆分（`Pigeon.debug.dylib`）会因 "different Team IDs" 加载失败、启动即崩。Release 绝不加这条。
 - **Sparkle 嵌套组件必须重签**：Sparkle 自带的 XPC 服务/Autoupdate/Updater.app 是 ad-hoc 签名，Xcode 的 code-sign-on-copy 只重签框架外壳，公证会拒。project.yml 的 "Sign Sparkle components" post-build 脚本用本次构建身份由内向外重签（Developer ID 时带 `--timestamp`），最后由 Xcode 的 CodeSign 封印 app。

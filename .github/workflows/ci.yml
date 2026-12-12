@@ -1,0 +1,48 @@
+name: CI
+
+# Every push to main and every pull request: build the app (Debug,
+# unsigned — the runner has no "Pigeon Dev" identity) and run the
+# headless unit tests. The agent evals and the e2e scripts drive a
+# running GUI instance through the driver, so they stay local.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        uses: ./.github/actions/toolchain
+
+      # vendor/ (Ghostty source, zig packages, zig cache, the built
+      # xcframework) only changes with the pins, the patches or the
+      # scripts that build it; setup.sh skips what is already in place.
+      - name: Cache vendor/
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.env', 'patches/**', 'scripts/setup.sh', 'scripts/fetch-ghostty-deps.sh', 'scripts/build-ghostty.sh') }}
+
+      - name: Build libghostty + deps, generate project
+        run: scripts/setup.sh
+
+      - name: Build app (Debug, unsigned)
+        run: |
+          xcodebuild -quiet -project Pigeon.xcodeproj -scheme Pigeon \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+      - name: Unit tests
+        run: scripts/unit-tests

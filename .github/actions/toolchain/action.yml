@@ -1,0 +1,20 @@
+name: Pinned toolchain
+description: >-
+  Installs exactly the zig that scripts/toolchain.env names (version and
+  SHA-256 checked) plus xcodegen, and exports ZIG for scripts/setup.sh.
+  Homebrew's zig moves on to new minor versions Ghostty can't build with.
+runs:
+  using: composite
+  steps:
+    - name: Install pinned zig and xcodegen
+      shell: bash
+      run: |
+        set -euo pipefail
+        . scripts/toolchain.env
+        brew install xcodegen
+        TARBALL="zig-aarch64-macos-$ZIG_VERSION.tar.xz"
+        curl -fsSL -o "$RUNNER_TEMP/$TARBALL" \
+          "https://ziglang.org/download/$ZIG_VERSION/$TARBALL"
+        echo "$ZIG_MACOS_ARM64_SHA256  $RUNNER_TEMP/$TARBALL" | shasum -a 256 -c -
+        tar -xJf "$RUNNER_TEMP/$TARBALL" -C "$RUNNER_TEMP"
+        echo "ZIG=$RUNNER_TEMP/zig-aarch64-macos-$ZIG_VERSION/zig" >> "$GITHUB_ENV"
