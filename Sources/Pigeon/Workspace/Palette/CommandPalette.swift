@@ -9,6 +9,8 @@ extension Notification.Name {
     static let pigeonOpenFileBrowser = Notification.Name("pigeonOpenFileBrowser")
     /// Open the Git workspace for the selected tab's repository.
     static let pigeonOpenGit = Notification.Name("pigeonOpenGit")
+    /// Close every open Git sheet (driver /git/close).
+    static let pigeonCloseGit = Notification.Name("pigeonCloseGit")
     /// Open the agent message history (cmd+L) for the selected tab.
     static let pigeonOpenMessageHistory = Notification.Name("pigeonOpenMessageHistory")
 }

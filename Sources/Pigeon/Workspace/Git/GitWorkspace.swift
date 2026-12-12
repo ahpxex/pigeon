@@ -73,6 +73,14 @@ final class GitRepoModel: ObservableObject {
     typealias Change = GitChange
 
     private var worker: GitWorker?
+    private(set) var repoURL: URL?
+    /// Completed refreshes, so a test can wait for the one an action
+    /// triggered (driver /git/state).
+    private(set) var refreshCount = 0
+
+    /// The most recently opened Git sheet's model, while it is open —
+    /// for the driver (/git/*), which can't reach into a sheet.
+    private(set) static weak var latest: GitRepoModel?
 
     /// Results of a refresh or a diff that a newer one has replaced are
     /// dropped rather than shown over it.
@@ -80,6 +88,8 @@ final class GitRepoModel: ObservableObject {
     private var selectionGeneration = 0
 
     func load(repoURL: URL) async {
+        self.repoURL = repoURL
+        Self.latest = self
         worker = GitWorker(url: repoURL)
         await refresh()
     }
@@ -94,6 +104,7 @@ final class GitRepoModel: ObservableObject {
         } catch {
             guard generation == refreshGeneration else { return }
             errorMessage = GitWorker.describe(error)
+            refreshCount += 1
             return
         }
         guard generation == refreshGeneration else { return }
@@ -102,6 +113,7 @@ final class GitRepoModel: ObservableObject {
         commits = result.commits
         lineStats = result.lineStats
         errorMessage = result.error
+        refreshCount += 1
     }
 
     // MARK: Selection / diff

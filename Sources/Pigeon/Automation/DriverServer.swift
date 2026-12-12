@@ -41,6 +41,7 @@ import SwiftUI
 ///   POST /browser/open      <- {root, preview?} open browser, optionally preview a file
 ///   POST /history/toggle    -> toggle selected tab's message history overlay
 ///   POST /links/resolve, /input/click, GET /links/menu — cmd+click links (DriverServer+Links)
+///   POST /git/open, GET /git/state, POST /git/stage|unstage|… — Git sheet (DriverServer+Git)
 final class DriverServer {
     static let shared = DriverServer()
 
@@ -669,6 +670,7 @@ final class DriverServer {
             if let response = handleTitlesRoute(request) { return response }
             if let response = handleRemoteRoute(request) { return response }
             if let response = handleLinksRoute(request, manager: manager) { return response }
+            if let response = handleGitRoute(request, manager: manager) { return response }
             return LocalHTTP.Response(status: 404, error: "unknown endpoint \(request.method) \(request.path)")
         }
     }
