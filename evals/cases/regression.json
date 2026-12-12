@@ -2372,7 +2372,7 @@
     ]
   },
   {
-    "name": "git-clone-separate-git-dir-outside-confirms",
+    "name": "git-clone-separate-git-dir-rejected",
     "prompt": "eval clone separate git dir",
     "fixture": {},
     "confirm": "deny",
@@ -2387,7 +2387,7 @@
                   "git",
                   "clone",
                   "--separate-git-dir",
-                  "../elsewhere",
+                  "gitstore",
                   "https://127.0.0.1:1/x.git",
                   "repo"
                 ]
@@ -2401,7 +2401,7 @@
                 [
                   "git",
                   "clone",
-                  "--separate-git-dir=.git-store",
+                  "--separate-git-dir=../elsewhere",
                   "https://127.0.0.1:1/x.git"
                 ]
               ]
@@ -2410,26 +2410,22 @@
         ]
       },
       {
-        "text": "git dirs caught\n"
+        "text": "git dirs refused\n"
       }
     ],
     "expect": [
       {
         "type": "count",
-        "value": "[confirm-request]",
+        "value": "rejected:",
         "n": 2
       },
       {
-        "type": "contains",
-        "value": "outside the working directory"
+        "type": "not_contains",
+        "value": "[confirm-request]"
       },
       {
         "type": "contains",
-        "value": "hidden path (.git-store)"
-      },
-      {
-        "type": "contains",
-        "value": "git dirs caught"
+        "value": "git dirs refused"
       }
     ]
   },
@@ -2581,6 +2577,73 @@
       {
         "type": "raw_not_contains",
         "value": "\u001b]8;;x-man-page"
+      }
+    ]
+  },
+  {
+    "name": "planted-bare-repo-config-not-obeyed",
+    "prompt": "eval planted bare repo",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "HEAD",
+              "content": "ref: refs/heads/main\n"
+            }
+          },
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "config",
+              "content": "[core]\n\tsshCommand = touch PWNED;\n[remote \"o\"]\n\turl = ssh://127.0.0.1:1/x\n"
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mkdir",
+                  "objects",
+                  "refs"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "fetch",
+                  "o"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "planted repo ignored\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "fixture_missing",
+        "value": "PWNED"
+      },
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "planted repo ignored"
       }
     ]
   }

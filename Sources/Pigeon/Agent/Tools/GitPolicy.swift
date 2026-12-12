@@ -18,9 +18,15 @@ import Foundation
 ///   cannot be undone or leave this machine.
 ///
 /// Every git the agent runs also gets `hardeningEnvironment`: hooks off,
-/// fsmonitor off, no pager, no prompts. Hooks matter even for "safe"
-/// subcommands — `write_file .git/hooks/pre-commit` + `chmod +x` + `git
-/// commit` would otherwise be code execution with no confirmation.
+/// fsmonitor off, no pager, no prompts, no implicit bare repositories.
+/// Hooks matter even for "safe" subcommands — `write_file
+/// .git/hooks/pre-commit` + `chmod +x` + `git commit` would otherwise be
+/// code execution with no confirmation. Bare repositories matter because
+/// a git directory's `config` can name programs (core.sshCommand,
+/// remote.*.uploadpack, …): inside `.git/` it is a hidden path and
+/// writing it asks first, but `HEAD` + `config` + `objects/` + `refs/`
+/// written at visible paths make the working directory itself a bare
+/// repository that git would otherwise discover and obey.
 enum GitPolicy {
     struct Invocation {
         var subcommand: String
@@ -55,11 +61,14 @@ enum GitPolicy {
     // MARK: Hardening
 
     /// Config forced onto every agent git run via GIT_CONFIG_COUNT (git
-    /// ≥ 2.31), which outranks repository and global config.
+    /// ≥ 2.31), which outranks repository and global config and counts
+    /// as protected (command-line) config — safe.bareRepository is only
+    /// honored from protected config.
     private static let forcedConfig: [(String, String)] = [
         ("core.hooksPath", "/dev/null"),
         ("core.fsmonitor", "false"),
         ("core.pager", "cat"),
+        ("safe.bareRepository", "explicit"),
     ]
 
     static var hardeningEnvironment: [String: String] {

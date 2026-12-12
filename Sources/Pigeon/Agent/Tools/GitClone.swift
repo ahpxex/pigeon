@@ -4,6 +4,12 @@ import Foundation
 /// told, so its options are an exact allowlist (not just the exec-option
 /// denylist the other mutating subcommands get) and the places it
 /// writes are computed the way git computes them.
+///
+/// `--separate-git-dir` is deliberately absent: it puts a git directory
+/// (whose `config` can name programs to run) at a visible path, where
+/// the hidden-path rule can't see it, linked from the work tree's
+/// `.git` file so git would obey it. `--bare`/`--mirror` stay: a bare
+/// repository is never discovered implicitly (safe.bareRepository).
 extension GitPolicy {
     static let cloneSpec = OptionSpec(
         longFlags: [
@@ -18,7 +24,7 @@ extension GitPolicy {
         longValued: [
             "depth", "branch", "origin", "filter", "shallow-since",
             "shallow-exclude", "jobs", "reference", "reference-if-able",
-            "separate-git-dir", "revision",
+            "revision",
         ],
         longOptionalValue: ["recurse-submodules"],
         shortFlags: ["n", "q", "v", "l", "s", "4", "6"],
@@ -31,26 +37,21 @@ extension GitPolicy {
         }
     }
 
-    /// Every path `git clone` creates: the work tree (the directory
-    /// operand, or the name git derives from the repository when there
-    /// is none) and the --separate-git-dir. nil when that can't be
-    /// worked out — the caller must then treat the write as unknown.
+    /// The path `git clone` creates: the directory operand, or the name
+    /// git derives from the repository when there is none. nil when that
+    /// can't be worked out — the caller must then treat the write as
+    /// unknown.
     static func clonePaths(_ arguments: [String], cwd: String) -> [String]? {
         guard let parsed = try? OptionParser.parse(arguments, spec: cloneSpec, program: "git clone"),
               (1...2).contains(parsed.positionals.count)
         else { return nil }
-        var paths = parsed.values(of: "--separate-git-dir")
-        if parsed.positionals.count == 2 {
-            paths.append(parsed.positionals[1])
-        } else {
-            let repository = parsed.positionals[0]
-            let bare = parsed.has("--bare", "--mirror")
-            guard let name = cloneDirectoryName(
-                repository, isBundle: isBundleFile(repository, cwd: cwd), bare: bare)
-            else { return nil }
-            paths.append(name)
-        }
-        return paths
+        if parsed.positionals.count == 2 { return [parsed.positionals[1]] }
+        let repository = parsed.positionals[0]
+        let bare = parsed.has("--bare", "--mirror")
+        guard let name = cloneDirectoryName(
+            repository, isBundle: isBundleFile(repository, cwd: cwd), bare: bare)
+        else { return nil }
+        return [name]
     }
 
     /// git's `git_url_basename` (dir.c): the directory `git clone <repo>`
