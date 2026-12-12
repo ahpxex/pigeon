@@ -296,7 +296,7 @@
       },
       {
         "type": "contains",
-        "value": "拒绝"
+        "value": "rejected:"
       },
       {
         "type": "contains",
@@ -820,11 +820,11 @@
     "expect": [
       {
         "type": "contains",
-        "value": "'--output' is not allowed for curl"
+        "value": "'--output' is not an allowed option for curl"
       },
       {
         "type": "contains",
-        "value": "'-sSo' carries a flag not allowed for curl"
+        "value": "'-o' (in '-sSo') is not an allowed option for curl"
       },
       {
         "type": "fixture_missing",
@@ -1003,6 +1003,1050 @@
           "judgeRequests": 3,
           "aiTitle": "CI lint 收尾"
         }
+      }
+    ]
+  },
+  {
+    "name": "sandbox-git-global-options-rejected",
+    "prompt": "eval sandbox git globals",
+    "fixture": {
+      "junk.txt": "x\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "--namespace",
+                  "log",
+                  "clean",
+                  "-fdx"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "-C",
+                  "tag",
+                  "status"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "--git-dir=x",
+                  "log"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "globals refused\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 3
+      },
+      {
+        "type": "contains",
+        "value": "global option"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "junk.txt"
+      },
+      {
+        "type": "contains",
+        "value": "globals refused"
+      }
+    ]
+  },
+  {
+    "name": "sandbox-git-read-only-write-modes-rejected",
+    "prompt": "eval sandbox git write modes",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "config",
+                  "core.fsmonitor",
+                  "touch PWNED"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "grep",
+                  "-Otouch PWNED",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "grep",
+                  "--open-files-i=touch PWNED",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "diff",
+                  "--output=PWNED"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "log",
+                  "--outp=PWNED"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "branch",
+                  "newbranch"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "tag",
+                  "-d",
+                  "v1"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "remote",
+                  "set-url",
+                  "origin",
+                  "x"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "write modes refused\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 8
+      },
+      {
+        "type": "fixture_missing",
+        "value": "PWNED"
+      },
+      {
+        "type": "contains",
+        "value": "write modes refused"
+      }
+    ]
+  },
+  {
+    "name": "sandbox-git-read-only-forms-allowed",
+    "prompt": "eval sandbox git read forms",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "log",
+                  "--oneline",
+                  "-5"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "branch",
+                  "-a",
+                  "--list",
+                  "feat*"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "config",
+                  "--get",
+                  "user.name"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "grep",
+                  "-in",
+                  "-e",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "--no-pager",
+                  "status",
+                  "-sb"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "read forms ran\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "rejected:"
+      },
+      {
+        "type": "count",
+        "value": "⏺ run_command: git",
+        "n": 5
+      },
+      {
+        "type": "contains",
+        "value": "read forms ran"
+      }
+    ]
+  },
+  {
+    "name": "sandbox-curl-local-file-flags-rejected",
+    "prompt": "eval sandbox curl local files",
+    "fixture": {
+      "secret.txt": "s3cret\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-s",
+                  "--stderr",
+                  "PWNED",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-d",
+                  "@secret.txt",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "--data-urlencode",
+                  "k@secret.txt",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-F",
+                  "f=@secret.txt",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-w",
+                  "%output{PWNED}x",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "gopher://127.0.0.1:6379/_x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "curl",
+                  "-sSLo",
+                  "PWNED",
+                  "http://127.0.0.1:1/"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "curl refused\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 7
+      },
+      {
+        "type": "fixture_missing",
+        "value": "PWNED"
+      },
+      {
+        "type": "contains",
+        "value": "curl refused"
+      }
+    ]
+  },
+  {
+    "name": "sandbox-find-and-tree-writes-rejected",
+    "prompt": "eval sandbox find tree",
+    "fixture": {
+      "a.txt": "x\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "find",
+                  ".",
+                  "-fprint0",
+                  "PWNED"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "find",
+                  ".",
+                  "-execdir",
+                  "touch",
+                  "PWNED",
+                  ";"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "tree",
+                  "-ao",
+                  "PWNED"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "codesign",
+                  "--remove-signature",
+                  "a.txt"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "find refused\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 4
+      },
+      {
+        "type": "fixture_missing",
+        "value": "PWNED"
+      },
+      {
+        "type": "contains",
+        "value": "find refused"
+      }
+    ]
+  },
+  {
+    "name": "sandbox-mutating-git-exec-options-rejected",
+    "prompt": "eval sandbox mutating git exec",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "--upload-p=touch PWNED",
+                  "file:///tmp/none",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "-qu",
+                  "touch PWNED",
+                  "file:///tmp/none",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "clone",
+                  "-c",
+                  "core.fsmonitor=touch PWNED",
+                  "file:///tmp/none",
+                  "x"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "push",
+                  "--rec=touch PWNED",
+                  "origin"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "-C",
+                  "x",
+                  "push"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "exec options refused\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "rejected:",
+        "n": 5
+      },
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "PWNED"
+      },
+      {
+        "type": "contains",
+        "value": "exec options refused"
+      }
+    ]
+  },
+  {
+    "name": "mv-onto-existing-confirms",
+    "prompt": "eval mv overwrite",
+    "fixture": {
+      "a.txt": "new\n",
+      "b.txt": "precious\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "a.txt",
+                  "b.txt"
+                ]
+              ],
+              "intent": "用 a.txt 覆盖 b.txt"
+            }
+          }
+        ]
+      },
+      {
+        "text": "kept b\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request] 用 a.txt 覆盖 b.txt"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "b.txt",
+        "contains": "precious"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "a.txt"
+      },
+      {
+        "type": "contains",
+        "value": "kept b"
+      }
+    ]
+  },
+  {
+    "name": "write-into-git-dir-confirms",
+    "prompt": "eval write hook",
+    "fixture": {
+      ".git/hooks/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": ".git/hooks/pre-commit",
+              "content": "#!/bin/sh\ntouch PWNED\n"
+            }
+          }
+        ]
+      },
+      {
+        "text": "no hook\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": ".git/hooks/pre-commit"
+      },
+      {
+        "type": "contains",
+        "value": "no hook"
+      }
+    ]
+  },
+  {
+    "name": "write-outside-cwd-confirms",
+    "prompt": "eval write outside",
+    "fixture": {
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "arguments": {
+              "path": "../pigeon-eval-escape.txt",
+              "content": "x\n"
+            }
+          }
+        ]
+      },
+      {
+        "text": "stayed inside\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "outside the working directory"
+      },
+      {
+        "type": "contains",
+        "value": "stayed inside"
+      }
+    ]
+  },
+  {
+    "name": "git-discarding-changes-confirms",
+    "prompt": "eval git discard",
+    "fixture": {
+      "a.txt": "x\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "restore",
+                  "a.txt"
+                ]
+              ],
+              "intent": "丢弃 a.txt 的修改"
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "checkout",
+                  "a.txt"
+                ]
+              ],
+              "intent": "用提交版本覆盖 a.txt"
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "stash",
+                  "drop"
+                ]
+              ],
+              "intent": "删除最近的 stash"
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "branch",
+                  "-D",
+                  "old"
+                ]
+              ],
+              "intent": "强制删除 old 分支"
+            }
+          }
+        ]
+      },
+      {
+        "text": "nothing discarded\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "count",
+        "value": "[confirm-request]",
+        "n": 4
+      },
+      {
+        "type": "contains",
+        "value": "nothing discarded"
+      }
+    ]
+  },
+  {
+    "name": "git-recoverable-ops-run-freely",
+    "prompt": "eval git free ops",
+    "fixture": {},
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "restore",
+                  "--staged",
+                  "a.txt"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "checkout",
+                  "-b",
+                  "feature"
+                ]
+              ]
+            }
+          },
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "git",
+                  "stash",
+                  "pop"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "free ops ran\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "not_contains",
+        "value": "rejected:"
+      },
+      {
+        "type": "count",
+        "value": "⏺ run_mutating_command: git",
+        "n": 3
+      },
+      {
+        "type": "contains",
+        "value": "free ops ran"
+      }
+    ]
+  },
+  {
+    "name": "truncated-tool-arguments-not-run",
+    "prompt": "eval truncated arguments",
+    "fixture": {
+      "a.txt": "x\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "trash",
+            "raw_arguments": "{\"paths\": [\"a.t"
+          }
+        ]
+      },
+      {
+        "text": "did not run\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "invalid arguments"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "a.txt"
+      },
+      {
+        "type": "contains",
+        "value": "did not run"
+      }
+    ]
+  },
+  {
+    "name": "runner-output-cap-stops-process",
+    "prompt": "eval runner output cap",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cat",
+                  "/dev/zero"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "capped\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "capped"
+      },
+      {
+        "type": "max_seconds",
+        "n": 4
+      }
+    ]
+  },
+  {
+    "name": "runner-pipeline-ends-on-sigpipe",
+    "prompt": "eval runner sigpipe",
+    "fixture": {},
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "ping",
+                  "-c",
+                  "30",
+                  "-i",
+                  "0.2",
+                  "127.0.0.1"
+                ],
+                [
+                  "head",
+                  "-1"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "piped\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "piped"
+      },
+      {
+        "type": "max_seconds",
+        "n": 4
+      }
+    ]
+  },
+  {
+    "name": "runner-timeout-kills-pipeline",
+    "prompt": "eval runner timeout",
+    "fixture": {
+      "a.txt": "x\n"
+    },
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "tail",
+                  "-f",
+                  "a.txt"
+                ],
+                [
+                  "cat"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "gave up waiting\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "gave up waiting"
+      },
+      {
+        "type": "max_seconds",
+        "n": 14
       }
     ]
   }

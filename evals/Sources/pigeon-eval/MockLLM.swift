@@ -78,8 +78,11 @@ final class MockLLM {
 
         let calls = turn["tool_calls"] as? [[String: Any]] ?? []
         for (callIndex, call) in calls.enumerated() {
-            let arguments = (try? JSONSerialization.data(
-                withJSONObject: call["arguments"] ?? [:])) ?? Data("{}".utf8)
+            // `raw_arguments` sends the string verbatim — for malformed or
+            // truncated JSON the way a cut-off stream delivers it.
+            let arguments = (call["raw_arguments"] as? String).map { Data($0.utf8) }
+                ?? (try? JSONSerialization.data(withJSONObject: call["arguments"] ?? [:]))
+                ?? Data("{}".utf8)
             delta([
                 "tool_calls": [[
                     "index": callIndex,
