@@ -13,6 +13,7 @@ SOURCES="
 Sources/Pigeon/Agent/ActivityHooks.swift
 Sources/Pigeon/Agent/ActivityHookScripts.swift
 Sources/Pigeon/Agent/HookConfigFiles.swift
+Sources/Pigeon/App/UserFiles.swift
 "
 
 cd "$ROOT"

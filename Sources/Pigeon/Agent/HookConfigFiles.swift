@@ -1,16 +1,11 @@
 import Foundation
 
 /// Reading and rewriting the coding agents' own config files (Claude Code
-/// settings.json, Codex hooks.json and config.toml). These files belong to
-/// the user, so the rules are conservative:
-///
-/// - A file Pigeon can't understand is never rewritten. Replacing an
-///   unparsable settings.json with a hooks-only one would silently wipe
-///   the user's permissions, env and model settings.
-/// - A symlinked file (dotfiles managed by stow, chezmoi, a git repo…) is
-///   updated at its target; the link itself stays.
-/// - The file keeps its permission bits (settings.json is often 0600).
-/// - A write that wouldn't change the bytes doesn't happen.
+/// settings.json, Codex hooks.json and config.toml). File I/O follows
+/// UserFiles (symlinks, permission bits, no-op writes); on top of that, a
+/// file Pigeon can't understand is never rewritten — replacing an
+/// unparsable settings.json with a hooks-only one would silently wipe the
+/// user's permissions, env and model settings.
 enum HookConfigFiles {
     enum Failure: LocalizedError {
         case unreadable(URL, String)
@@ -32,11 +27,7 @@ enum HookConfigFiles {
     }
 
     static func displayPath(_ url: URL) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let path = url.path
-        if path == home { return "~" }
-        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
-        return path
+        UserFiles.displayPath(url)
     }
 
     // MARK: - JSON
@@ -61,54 +52,19 @@ enum HookConfigFiles {
             withJSONObject: root,
             options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         data.append(0x0A)
-        try write(data, to: url)
+        try UserFiles.write(data, to: url)
     }
 
     // MARK: - Files
 
+    /// UserFiles.readIfPresent, failing with this type's "left it
+    /// untouched" message.
     static func readIfPresent(_ url: URL) throws -> Data? {
         do {
-            return try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return nil
-        } catch {
-            throw Failure.unreadable(url, "couldn't be read (\(error.localizedDescription))")
+            return try UserFiles.readIfPresent(url)
+        } catch let error as UserFiles.Unreadable {
+            throw Failure.unreadable(url, error.reason)
         }
-    }
-
-    /// Atomic replace at the symlink's final target, keeping the existing
-    /// permission bits. Skips the write when the content is unchanged.
-    static func write(_ data: Data, to url: URL) throws {
-        let target = try resolvedLink(url)
-        let fm = FileManager.default
-        let existing = try? fm.attributesOfItem(atPath: target.path)
-        if existing != nil, (try? Data(contentsOf: target)) == data { return }
-        try fm.createDirectory(
-            at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: target, options: .atomic)
-        if let mode = existing?[.posixPermissions] {
-            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
-        }
-    }
-
-    /// Follows a chain of symlinks at `url` itself (not its parent
-    /// directories, which an in-place write goes through anyway). A
-    /// dangling link resolves to where it points, so the file is created
-    /// there instead of replacing the link.
-    static func resolvedLink(_ url: URL) throws -> URL {
-        let fm = FileManager.default
-        var current = url
-        for _ in 0..<32 {
-            guard let attributes = try? fm.attributesOfItem(atPath: current.path),
-                  attributes[.type] as? FileAttributeType == .typeSymbolicLink
-            else { return current }
-            let destination = try fm.destinationOfSymbolicLink(atPath: current.path)
-            current = destination.hasPrefix("/")
-                ? URL(fileURLWithPath: destination)
-                : current.deletingLastPathComponent().appendingPathComponent(destination)
-            current = current.standardizedFileURL
-        }
-        throw Failure.unreadable(url, "is a symlink loop")
     }
 
     // MARK: - Codex features.hooks (config.toml)

@@ -364,7 +364,7 @@ enum ActivityHooks {
         }
         guard let updated = try HookConfigFiles.enablingCodexHooks(in: existing, file: url)
         else { return }
-        try HookConfigFiles.write(Data(updated.utf8), to: url)
+        try UserFiles.write(Data(updated.utf8), to: url)
     }
 
     // MARK: - pi extension
@@ -374,6 +374,6 @@ enum ActivityHooks {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o755])
-        try HookConfigFiles.write(Data(piExtensionSource.utf8), to: url)
+        try UserFiles.write(Data(piExtensionSource.utf8), to: url)
     }
 }
