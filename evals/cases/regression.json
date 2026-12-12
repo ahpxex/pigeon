@@ -3728,5 +3728,240 @@
         "value": "done"
       }
     ]
+  },
+  {
+    "name": "mv-directory-with-only-ds-store-runs",
+    "prompt": "eval mv directory with only ds store runs",
+    "fixture": {
+      "pkg/.DS_Store": "x\n",
+      "pkg/a.txt": "a\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "sub/pkg/a.txt",
+        "contains": "a"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "mv-directory-with-ds-store-and-envrc-confirms",
+    "prompt": "eval mv directory with ds store and envrc confirms",
+    "fixture": {
+      "pkg/.DS_Store": "x\n",
+      "pkg/.envrc": "export A=1\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": ".envrc"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "mv-directory-named-ds-store-confirms",
+    "prompt": "eval mv directory named ds store confirms",
+    "fixture": {
+      "pkg/.DS_Store/x.txt": "x\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-ds-store-file-into-directory-runs",
+    "prompt": "eval cp ds store file into directory runs",
+    "fixture": {
+      "src/.DS_Store": "x\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "src/.DS_Store",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "sub/.DS_Store"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "mv-gitignore-into-directory-still-confirms",
+    "prompt": "eval mv gitignore into directory still confirms",
+    "fixture": {
+      "src/.gitignore": "*\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mv",
+                  "src/.gitignore",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/.gitignore"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
   }
 ]
