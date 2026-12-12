@@ -23,7 +23,6 @@ final class ControlServer {
     }
 
     private let socketPath: String
-    private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private let queue = DispatchQueue(label: "pigeon.control-server")
 
@@ -36,16 +35,10 @@ final class ControlServer {
     deinit { stop() }
 
     func start() throws {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(socketPath.utf8)
-        let capacity = MemoryLayout.size(ofValue: address.sun_path)
-        guard pathBytes.count < capacity else {
+        // Clients connect by this path, so it has to fit sun_path.
+        let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
+        guard socketPath.utf8.count < capacity else {
             throw ServerError.system("path too long: \(socketPath)")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            buffer.copyBytes(from: pathBytes)
-            buffer[pathBytes.count] = 0
         }
 
         try FileManager.default.createDirectory(
@@ -58,18 +51,42 @@ final class ControlServer {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw ServerError.system("socket(): \(errnoString())") }
 
-        // Created 0600 from the start: no window where another user could
-        // connect before a chmod.
-        let oldMask = umask(0o177)
-        let bound = withUnsafePointer(to: &address) {
+        // 0600 before anyone can connect: bind into a private (0700)
+        // staging directory, chmod there, then rename into place. A
+        // process-wide umask() would do it in one step but races every
+        // other thread creating files meanwhile.
+        let staging = (socketPath as NSString).deletingLastPathComponent
+            + "/.control-\(getpid())-\(UUID().uuidString.prefix(8))"
+        guard mkdir(staging, 0o700) == 0 else {
+            let message = errnoString()
+            close(fd)
+            throw ServerError.system("mkdir(\(staging)): \(message)")
+        }
+        defer { rmdir(staging) }
+        let stagedPath = staging + "/s"
+        var stagedAddress = sockaddr_un()
+        stagedAddress.sun_family = sa_family_t(AF_UNIX)
+        let stagedBytes = Array(stagedPath.utf8)
+        guard stagedBytes.count < capacity else {
+            close(fd)
+            throw ServerError.system("path too long: \(stagedPath)")
+        }
+        withUnsafeMutableBytes(of: &stagedAddress.sun_path) { buffer in
+            buffer.copyBytes(from: stagedBytes)
+            buffer[stagedBytes.count] = 0
+        }
+        let bound = withUnsafePointer(to: &stagedAddress) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        umask(oldMask)
-        guard bound == 0 else {
+        guard bound == 0,
+              chmod(stagedPath, 0o600) == 0,
+              rename(stagedPath, socketPath) == 0
+        else {
             let message = errnoString()
             close(fd)
+            unlink(stagedPath)
             throw ServerError.system("bind(\(socketPath)): \(message)")
         }
         guard listen(fd, 16) == 0 else {
@@ -80,9 +97,10 @@ final class ControlServer {
         }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
 
-        listenFD = fd
+        // The source owns the descriptor: handlers capture it, the cancel
+        // handler closes it, and nothing else reads or writes it.
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in self?.acceptPending() }
+        source.setEventHandler { [weak self] in self?.acceptPending(on: fd) }
         source.setCancelHandler { close(fd) }
         source.resume()
         acceptSource = source
@@ -92,14 +110,13 @@ final class ControlServer {
     func stop() {
         guard let source = acceptSource else { return }
         acceptSource = nil
-        listenFD = -1
         source.cancel()
         unlink(socketPath)
     }
 
     // MARK: Connections
 
-    private func acceptPending() {
+    private func acceptPending(on listenFD: Int32) {
         while true {
             let client = accept(listenFD, nil, nil)
             guard client >= 0 else { return }
@@ -120,8 +137,11 @@ final class ControlServer {
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // Neither a client that never finishes its request nor one that
+        // never reads the answer may hold a worker thread forever.
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private static func peer(of fd: Int32) -> (uid: uid_t, pid: pid_t)? {
