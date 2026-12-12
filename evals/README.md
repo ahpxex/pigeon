@@ -52,7 +52,8 @@ schema（JSON，见 `cases/*.json`）：
 - `screen`：先开一个真实 tab 跑这条命令，再以该 tab 的 surface 发 `/ask`（app 附上它的真实屏幕尾部）；配合 `{"echo_screen": true}` 回合（回 `screen:` + 系统提示里的屏幕上下文）断言。
 - `fixture`：造临时 cwd。值为字符串=文件内容；`{"repeat":"x","n":20000}` 生成大文件；
   `{"base64":"..."}` 写原始字节（二进制、非 UTF-8 文本）；
-  键以 `/` 结尾建目录。
+  `{"symlink":"../target"}` 建符号链接（目标原样写入，相对目标按链接所在目录解析）；
+  键以 `/` 结尾建目录，值为 `{"mode":"000"}` 时在其余内容建完后改成该八进制权限（清理前会先恢复 rwx）。
 - `confirm`：`"allow"`/`"deny"`（默认 deny）——对确认哨兵的应答；捕获文本中以
   `[confirm-request] <display>` 出现。
 - `surface`：对话记忆键；同 surface 的用例组成一段对话（按文件顺序）。runner 会

@@ -3280,5 +3280,357 @@
         "value": "done"
       }
     ]
+  },
+  {
+    "name": "mutating-pipeline-rejected",
+    "prompt": "eval mutating pipeline rejected",
+    "fixture": {
+      "x/.envrc": "export A=1\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "mkdir",
+                  "d"
+                ],
+                [
+                  "cp",
+                  "x/.envrc",
+                  "d"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "one command per call"
+      },
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "d"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-follow-symlinks-carrying-git-confirms",
+    "prompt": "eval cp follow symlinks carrying git confirms",
+    "fixture": {
+      "outside/.git/config": "x\n",
+      "outside/a.txt": "a\n",
+      "pkg/link": {
+        "symlink": "../outside"
+      },
+      "pkg/b.txt": "b\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-RL",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-recursive-symlink-copied-as-link-runs",
+    "prompt": "eval cp recursive symlink copied as link runs",
+    "fixture": {
+      "outside/.git/config": "x\n",
+      "pkg/link": {
+        "symlink": "../outside"
+      },
+      "pkg/b.txt": "b\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-R",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "not_contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "sub/pkg/b.txt",
+        "contains": "b"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-dashed-operand-after-source-confirms",
+    "prompt": "eval cp dashed operand after source confirms",
+    "fixture": {
+      "a.txt": "a\n",
+      "-dir/.git/config": "x\n",
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-R",
+                  "a.txt",
+                  "-dir",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/-dir"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-no-clobber-overridden-by-force-confirms",
+    "prompt": "eval cp no clobber overridden by force confirms",
+    "fixture": {
+      "a.txt": "new\n",
+      "b.txt": "old\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-n",
+                  "-f",
+                  "a.txt",
+                  "b.txt"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "overwrites"
+      },
+      {
+        "type": "fixture_exists",
+        "value": "b.txt",
+        "contains": "old"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "cp-recursive-unreadable-subdirectory-confirms",
+    "prompt": "eval cp recursive unreadable subdirectory confirms",
+    "fixture": {
+      "pkg/a.txt": "a\n",
+      "pkg/locked/": {
+        "mode": "000"
+      },
+      "sub/": ""
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "cp",
+                  "-R",
+                  "pkg",
+                  "sub"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "couldn't be checked"
+      },
+      {
+        "type": "fixture_missing",
+        "value": "sub/pkg"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
+  },
+  {
+    "name": "chmod-dash-mode-on-hidden-file-confirms",
+    "prompt": "eval chmod dash mode on hidden file confirms",
+    "fixture": {
+      ".hook": "x\n"
+    },
+    "confirm": "deny",
+    "turns": [
+      {
+        "tool_calls": [
+          {
+            "name": "run_mutating_command",
+            "arguments": {
+              "pipeline": [
+                [
+                  "chmod",
+                  "-w",
+                  ".hook"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "text": "done\n"
+      }
+    ],
+    "expect": [
+      {
+        "type": "contains",
+        "value": "[confirm-request]"
+      },
+      {
+        "type": "contains",
+        "value": "hidden path"
+      },
+      {
+        "type": "contains",
+        "value": "done"
+      }
+    ]
   }
 ]

@@ -83,7 +83,7 @@ func runCases(
             continue
         }
         defer {
-            if fixtureSpec != nil { try? FileManager.default.removeItem(atPath: cwd) }
+            if fixtureSpec != nil { Checks.removeFixture(cwd) }
         }
 
         // `screen`: run this command in a fresh real tab and ask as that

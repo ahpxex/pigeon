@@ -15,22 +15,38 @@ enum Checks {
     // MARK: Fixtures
 
     /// Builds a temp cwd from the case's fixture spec: string values are
-    /// file contents, `{"repeat": "x", "n": 20000}` generates bulk, keys
-    /// ending in "/" create directories.
+    /// file contents, `{"repeat": "x", "n": 20000}` generates bulk,
+    /// `{"symlink": "target"}` makes a symlink (target taken verbatim,
+    /// so relative targets resolve from the link's directory), keys
+    /// ending in "/" create directories — with `{"mode": "000"}` as
+    /// their value, that octal mode is applied after everything else is
+    /// built (so nothing has to be created inside a locked directory).
     static func buildFixture(_ spec: [String: Any]) throws -> String {
         let root = NSTemporaryDirectory() + "pigeon-eval-" + UUID().uuidString
         try FileManager.default.createDirectory(
             atPath: root, withIntermediateDirectories: true)
+        var modes: [(path: String, mode: Int)] = []
         for (name, value) in spec {
             let path = root + "/" + name
             if name.hasSuffix("/") {
                 try FileManager.default.createDirectory(
                     atPath: path, withIntermediateDirectories: true)
+                if let octal = (value as? [String: Any])?["mode"] as? String {
+                    guard let mode = Int(octal, radix: 8) else {
+                        throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: path])
+                    }
+                    modes.append((path, mode))
+                }
                 continue
             }
             try FileManager.default.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent,
                 withIntermediateDirectories: true)
+            if let target = (value as? [String: Any])?["symlink"] as? String {
+                try FileManager.default.createSymbolicLink(
+                    atPath: path, withDestinationPath: target)
+                continue
+            }
             var content = Data((value as? String ?? "").utf8)
             if let generator = value as? [String: Any] {
                 if let unit = generator["repeat"] as? String,
@@ -47,7 +63,27 @@ enum Checks {
             }
             try content.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
+        for (path, mode) in modes {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: mode], ofItemAtPath: path)
+        }
         return root
+    }
+
+    /// Deletes a fixture, first giving every directory in it back owner
+    /// rwx — a `{"mode": "000"}` directory (or one the agent locked)
+    /// can't otherwise be emptied.
+    static func removeFixture(_ root: String) {
+        var pending = [root]
+        while let directory = pending.popLast() {
+            chmod(directory, 0o700)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {
+                let path = directory + "/" + name
+                var info = stat()
+                if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR { pending.append(path) }
+            }
+        }
+        try? FileManager.default.removeItem(atPath: root)
     }
 
     // MARK: Check evaluation
