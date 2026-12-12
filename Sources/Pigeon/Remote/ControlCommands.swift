@@ -458,12 +458,13 @@ struct ControlContext {
 
     /// A tab opened by `pigeon new` whose launched agent is up but hasn't
     /// reported in yet — typically it is asking whether to trust the
-    /// folder, before any hook runs. Single key presses are allowed then,
-    /// as long as a program started from the shell (not the shell itself)
-    /// is in the foreground.
+    /// folder, before any hook runs. Single key presses are allowed then
+    /// (for AgentSessions.launchKeyWindow after the launch), as long as a
+    /// program started from the shell (not the shell itself) is in the
+    /// foreground.
     private func launchedAgentInFront(_ tab: TerminalTab) -> Bool {
         let surface = tab.surfaceView
-        guard store.launched.contains(surface.agentSurfaceID),
+        guard store.isAwaitingLaunchedAgent(surfaceID: surface.agentSurfaceID),
               store.sessions[surface.agentSurfaceID] == nil,
               let group = surface.foregroundProcessGroup
         else { return false }

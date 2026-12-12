@@ -67,9 +67,13 @@ final class AgentSessions {
     static let maxEvents = 500
 
     private(set) var sessions: [String: Session] = [:]
-    /// Surfaces whose agent was started by `pigeon new`, before (and
-    /// after) the agent's first hook — see ControlContext.key().
-    private(set) var launched: Set<String> = []
+    /// Surfaces whose agent was started by `pigeon new` and hasn't
+    /// reported in yet, with when it was started — see
+    /// ControlContext.key(). The first hook ends it, and so does time:
+    /// an agent that never reports (no hooks, quit, replaced by another
+    /// program) must not leave the tab open to key presses for good.
+    private var launched: [String: Date] = [:]
+    static let launchKeyWindow: TimeInterval = 10 * 60
     private var log: [Event] = []
     private(set) var lastSeq = 0
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -85,6 +89,7 @@ final class AgentSessions {
         _ report: HookReport, surfaceID: String, foregroundGroup: pid_t?, reporter: pid_t?
     ) {
         let now = Date()
+        launched.removeValue(forKey: surfaceID)
         var session = sessions[surfaceID] ?? Session(source: report.source ?? "agent")
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
@@ -172,12 +177,18 @@ final class AgentSessions {
     }
 
     func markLaunched(surfaceID: String) {
-        launched.insert(surfaceID)
+        launched[surfaceID] = Date()
+    }
+
+    /// Started by `pigeon new`, not reported in yet, and recently.
+    func isAwaitingLaunchedAgent(surfaceID: String) -> Bool {
+        guard let started = launched[surfaceID] else { return false }
+        return Date().timeIntervalSince(started) < Self.launchKeyWindow
     }
 
     /// The tab is gone.
     func remove(surfaceID: String) {
-        launched.remove(surfaceID)
+        launched.removeValue(forKey: surfaceID)
         guard let session = sessions.removeValue(forKey: surfaceID) else { return }
         if session.active { emit(.ended, surfaceID: surfaceID, text: "tab closed") }
     }
