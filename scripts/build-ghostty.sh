@@ -17,6 +17,14 @@ export ZIG_GLOBAL_CACHE_DIR="$ROOT/vendor/zig-cache"
 
 TARGET="${1:-native}"
 
+# Check before zig runs: the xcframework step clears the previous
+# GhosttyKit.xcframework before the shaders compile, so a missing Metal
+# Toolchain would otherwise leave no library at all.
+if ! metal_toolchain_ok; then
+  echo "Metal toolchain missing: xcodebuild -downloadComponent MetalToolchain" >&2
+  exit 1
+fi
+
 cd "$ROOT/vendor/ghostty"
 "$ZIG" build \
   -Doptimize=ReleaseFast \

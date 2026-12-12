@@ -26,7 +26,7 @@ if ! command -v xcodegen >/dev/null; then
   echo "xcodegen missing: brew install xcodegen" >&2
   exit 1
 fi
-if ! xcrun -sdk macosx -f metal >/dev/null 2>&1; then
+if ! metal_toolchain_ok; then
   echo "Metal toolchain missing: xcodebuild -downloadComponent MetalToolchain" >&2
   exit 1
 fi
