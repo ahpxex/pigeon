@@ -26,17 +26,21 @@ enum MutationRisk {
             // Subcommands that write to paths they're given: everything
             // clone creates (including the directory it names itself),
             // git mv's paths.
-            let placed: [String]
             switch invocation.subcommand {
             case "clone":
                 guard let paths = GitPolicy.clonePaths(invocation.arguments, cwd: cwd) else {
                     return "writes to a location that couldn't be determined"
                 }
-                placed = paths
-            case "mv": placed = operands(invocation.arguments)
-            default: placed = []
+                return paths.lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
+            case "mv":
+                let paths = operands(invocation.arguments)
+                guard paths.count >= 2 else { return nil }
+                return transferReason(
+                    sources: Array(paths.dropLast()), destination: paths.last!,
+                    carriesDirectories: true, cwd: cwd)
+            default:
+                return nil
             }
-            return placed.lazy.compactMap { placementReason(for: $0, cwd: cwd) }.first
         case "mv", "cp":
             return copyOrMoveReason(binary: binary, args: args, cwd: cwd)
         case "ln":
@@ -82,7 +86,13 @@ enum MutationRisk {
         let destination = paths.last!
         let sources = paths.dropLast()
 
-        if let placement = placementReason(for: destination, cwd: cwd) { return placement }
+        // mv always carries a directory's contents; cp only recursively.
+        let recursive = flags.has(short: "R") || flags.has(short: "r") || flags.has(short: "a")
+        if let placement = transferReason(
+            sources: Array(sources), destination: destination,
+            carriesDirectories: binary == "mv" || recursive, cwd: cwd) {
+            return placement
+        }
         // -n: never overwrite (BSD mv/cp); nothing can be destroyed.
         if flags.has(short: "n") { return nil }
 
@@ -105,14 +115,30 @@ enum MutationRisk {
     private static func linkReason(args: [String], cwd: String) -> String? {
         let paths = operands(args)
         guard let first = paths.first else { return nil }
-        let link: String
+        let flags = ShortFlagView(args)
+        var link: String
         if paths.count == 1 {
             link = (first as NSString).lastPathComponent
         } else {
             link = paths.last!
+            // An existing directory as the last operand gets the link
+            // inside it, named after the target (-h/-n: a symlink to a
+            // directory is replaced instead of entered).
+            let path = (flags.has(short: "h") || flags.has(short: "n"))
+                ? nonFollowingPath(link, cwd: cwd) : resolved(link, cwd: cwd)
+            var isDirectory: ObjCBool = false
+            if paths.count > 2
+                || (FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                    && isDirectory.boolValue && !isSymlink(path)) {
+                for target in paths.dropLast() {
+                    let inside = (link as NSString)
+                        .appendingPathComponent((target as NSString).lastPathComponent)
+                    if let placement = placementReason(for: inside, cwd: cwd) { return placement }
+                }
+                link = (link as NSString).appendingPathComponent((first as NSString).lastPathComponent)
+            }
         }
         if let placement = placementReason(for: link, cwd: cwd) { return placement }
-        let flags = ShortFlagView(args)
         let linkPath = resolved(link, cwd: cwd)
         // ln refuses an existing name unless forced; -f/-F replace it.
         if (flags.has(short: "f") || flags.has(short: "F")),
@@ -120,6 +146,67 @@ enum MutationRisk {
             return "ln replaces existing \(link)"
         }
         return nil
+    }
+
+    /// Placement check for mv / cp / git mv: every path a source ends
+    /// up at, not just the operand. Into an existing directory (or with
+    /// several sources) each source lands at `destination/<its name>`
+    /// — `cp x/.envrc .` writes `./.envrc` though "." looks harmless.
+    /// A directory that is carried along brings its whole tree, so a
+    /// hidden entry anywhere inside it (`.git/hooks`, `.envrc`) is a
+    /// hidden write too.
+    private static func transferReason(
+        sources: [String], destination: String, carriesDirectories: Bool, cwd: String
+    ) -> String? {
+        if let placement = placementReason(for: destination, cwd: cwd) { return placement }
+        var isDirectory: ObjCBool = false
+        let intoDirectory = sources.count > 1
+            || (FileManager.default.fileExists(
+                    atPath: resolved(destination, cwd: cwd), isDirectory: &isDirectory)
+                && isDirectory.boolValue)
+        for source in sources {
+            let name = (source as NSString).lastPathComponent
+            if intoDirectory,
+               let placement = placementReason(
+                   for: (destination as NSString).appendingPathComponent(name), cwd: cwd) {
+                return placement
+            }
+            guard carriesDirectories else { continue }
+            let sourcePath = resolved(source, cwd: cwd)
+            var sourceIsDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: sourcePath, isDirectory: &sourceIsDirectory),
+                  sourceIsDirectory.boolValue
+            else { continue }
+            switch hiddenEntry(in: sourcePath) {
+            case .none:
+                continue
+            case .some(nil):
+                return "carries \(abbreviated(sourcePath)), too large to check for hidden files"
+            case .some(let entry?):
+                return "carries a hidden path (\(name)/\(entry)) — dotfiles and .git can run code"
+            }
+        }
+        return nil
+    }
+
+    /// The first hidden entry inside a directory tree (relative path),
+    /// `.some(nil)` when the tree is too big to scan, `nil` when clean.
+    private static func hiddenEntry(in directory: String) -> String?? {
+        guard let walker = FileManager.default.enumerator(atPath: directory) else { return nil }
+        var seen = 0
+        while let relative = walker.nextObject() as? String {
+            if relative.split(separator: "/").last?.hasPrefix(".") == true { return .some(relative) }
+            seen += 1
+            if seen >= 50_000 { return .some(nil) }
+        }
+        return nil
+    }
+
+    /// `resolved` without following a symlink in the last component.
+    private static func nonFollowingPath(_ raw: String, cwd: String) -> String {
+        let absolute = raw.hasPrefix("/") ? raw : cwd + "/" + raw
+        let parent = resolved((absolute as NSString).deletingLastPathComponent, cwd: cwd)
+        return (parent as NSString).appendingPathComponent((absolute as NSString).lastPathComponent)
     }
 
     // MARK: Path helpers
