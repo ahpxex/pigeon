@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import GhosttyKit
 import os
 
@@ -51,6 +52,47 @@ enum Ghostty {
         return ghostty_input_mods_e(mods)
     }
 
+    /// The AppKit modifier flags a libghostty mods bitmask stands for
+    /// (only the four that affect text translation).
+    static func eventModifierFlags(_ mods: ghostty_input_mods_e) -> NSEvent.ModifierFlags {
+        var flags: NSEvent.ModifierFlags = []
+        if mods.rawValue & GHOSTTY_MODS_SHIFT.rawValue != 0 { flags.insert(.shift) }
+        if mods.rawValue & GHOSTTY_MODS_CTRL.rawValue != 0 { flags.insert(.control) }
+        if mods.rawValue & GHOSTTY_MODS_ALT.rawValue != 0 { flags.insert(.option) }
+        if mods.rawValue & GHOSTTY_MODS_SUPER.rawValue != 0 { flags.insert(.command) }
+        return flags
+    }
+
+    /// `text` as the text of a key event, or nil when it is empty or
+    /// starts with an ASCII control character: libghostty encodes those
+    /// itself from the physical key and mods (so protocols like Kitty's
+    /// keyboard protocol still see which key it was).
+    static func keyEventText(_ text: String) -> String? {
+        guard let first = text.unicodeScalars.first else { return nil }
+        if first.value < 0x20 || first.value == 0x7F { return nil }
+        return text
+    }
+
+    /// Whether `text` is a single C0 control character arriving while an
+    /// input method is composing: it belongs to the IME (e.g. ctrl+h
+    /// cancelling a Japanese compose), not the terminal.
+    static func isComposingControlInput(_ text: String?, composing: Bool) -> Bool {
+        guard composing, let text else { return false }
+        let scalars = text.unicodeScalars
+        guard let scalar = scalars.first,
+              scalars.index(after: scalars.startIndex) == scalars.endIndex else { return false }
+        return scalar.value < 0x20
+    }
+
+    /// The current keyboard input source's ID. An input method that
+    /// switches layouts on a key (e.g. a Caps Lock language toggle)
+    /// changes it during interpretKeyEvents; that key isn't terminal input.
+    static var keyboardLayoutID: String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String
+    }
+
     /// Cells occupied by one grapheme cluster in the terminal grid: wide
     /// (CJK, most emoji) = 2, everything else = 1. Mirrors the kernel's
     /// wcwidth-based layout closely enough to map dumped row text back to
@@ -73,7 +115,13 @@ extension NSEvent {
     /// Build a libghostty key event from this NSEvent. The `text` and
     /// `composing` fields are left unset: text has C-string lifetime
     /// requirements so the caller must set it within a `withCString` scope.
-    func ghosttyKeyEvent(_ action: ghostty_input_action_e) -> ghostty_input_key_s {
+    /// `translationMods` are the modifiers actually used to produce the
+    /// text when they differ from the event's (e.g. option with
+    /// macos-option-as-alt), so consumed_mods don't claim option.
+    func ghosttyKeyEvent(
+        _ action: ghostty_input_action_e,
+        translationMods: NSEvent.ModifierFlags? = nil
+    ) -> ghostty_input_key_s {
         var key = ghostty_input_key_s()
         key.action = action
         key.keycode = UInt32(keyCode)
@@ -84,7 +132,8 @@ extension NSEvent {
         // macOS gives us no direct way to know which modifiers were consumed
         // to produce the text. Heuristic used by Ghostty itself: control and
         // command never contribute to text translation, everything else did.
-        key.consumed_mods = Ghostty.mods(modifierFlags.subtracting([.control, .command]))
+        key.consumed_mods = Ghostty.mods(
+            (translationMods ?? modifierFlags).subtracting([.control, .command]))
 
         // The unshifted codepoint is the character with no modifiers applied.
         key.unshifted_codepoint = 0
@@ -96,5 +145,20 @@ extension NSEvent {
         }
 
         return key
+    }
+
+    /// The text this key event carries to libghostty. A lone control
+    /// character becomes the character without control (the kernel's
+    /// encoder applies control itself), and function keys, which AppKit
+    /// reports as private-use codepoints, carry no text.
+    var ghosttyCharacters: String? {
+        guard let characters else { return nil }
+        if characters.count == 1, let scalar = characters.unicodeScalars.first {
+            if scalar.value < 0x20 {
+                return self.characters(byApplyingModifiers: modifierFlags.subtracting(.control))
+            }
+            if (0xF700...0xF8FF).contains(scalar.value) { return nil }
+        }
+        return characters
     }
 }

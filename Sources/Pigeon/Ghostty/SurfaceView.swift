@@ -523,36 +523,149 @@ extension Ghostty {
                 super.keyDown(with: event)
                 return
             }
+
+            // The kernel decides which modifiers take part in producing
+            // text (macos-option-as-alt makes option a terminal modifier
+            // rather than a character modifier). Copy only the four
+            // translation flags onto the event's own flags: the event
+            // carries hidden bits that dead keys depend on.
+            let kernelMods = Ghostty.eventModifierFlags(
+                ghostty_surface_key_translation_mods(surface, Ghostty.mods(event.modifierFlags)))
+            var translationMods = event.modifierFlags
+            for flag in [NSEvent.ModifierFlags.shift, .control, .option, .command] {
+                if kernelMods.contains(flag) {
+                    translationMods.insert(flag)
+                } else {
+                    translationMods.remove(flag)
+                }
+            }
+            // Reuse the original event when nothing changed: AppKit's
+            // input methods (Korean in particular) rely on seeing the same
+            // event object.
+            let translationEvent: NSEvent
+            if translationMods == event.modifierFlags {
+                translationEvent = event
+            } else {
+                translationEvent = NSEvent.keyEvent(
+                    with: event.type,
+                    location: event.locationInWindow,
+                    modifierFlags: translationMods,
+                    timestamp: event.timestamp,
+                    windowNumber: event.windowNumber,
+                    context: nil,
+                    characters: event.characters(byApplyingModifiers: translationMods) ?? "",
+                    charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+                    isARepeat: event.isARepeat,
+                    keyCode: event.keyCode
+                ) ?? event
+            }
+
+            let action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
+
             // Run the event through the input method stack first. Plain
             // keys produce text via insertText, IME sequences produce
             // marked text and eventually commit through insertText too.
             let markedTextBefore = markedText.length > 0
+            let layoutBefore = markedTextBefore ? nil : Ghostty.keyboardLayoutID
             keyTextAccumulator = []
             defer { keyTextAccumulator = nil }
-            interpretKeyEvents([event])
+            interpretKeyEvents([translationEvent])
+
+            // The key switched the keyboard layout (an input method's
+            // toggle key): it was for the input method, not the terminal.
+            if !markedTextBefore && layoutBefore != Ghostty.keyboardLayoutID {
+                return
+            }
 
             // Push the compose state so the terminal renders the preedit
             // text at the cursor. Only clear an existing preedit; a fresh
             // clear would stomp state we never set.
             syncPreedit(clearIfNeeded: markedTextBefore)
 
-            let action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
-            var key = event.ghosttyKeyEvent(action)
+            // Composing while there is preedit, and also for the key that
+            // just ended a compose (marked text before, none now): e.g.
+            // backspace cancelling a Japanese compose must not also delete
+            // the character before it.
+            let composing = markedText.length > 0 || markedTextBefore
+            let texts = keyTextAccumulator ?? []
 
-            if let texts = keyTextAccumulator, !texts.isEmpty {
-                for text in texts {
-                    text.withCString { cString in
-                        key.text = cString
-                        _ = ghostty_surface_key(surface, key)
-                    }
+            if markedTextBefore && !texts.isEmpty {
+                // The input method committed (part of) its preedit while
+                // handling this key. Send the committed text on its own;
+                // the key itself only goes through when it still means
+                // something after the commit (moving the cursor).
+                for text in texts where !Ghostty.isComposingControlInput(text, composing: composing) {
+                    sendCommittedText(action, text: text)
+                }
+                if Self.replaysAfterCommit(translationEvent) {
+                    sendKey(action, event: event, translationEvent: translationEvent)
+                }
+                return
+            }
+
+            if !texts.isEmpty {
+                for text in texts where !Ghostty.isComposingControlInput(text, composing: composing) {
+                    sendKey(action, event: event, translationEvent: translationEvent, text: text)
                 }
             } else {
-                // No committed text: either a non-text key or the IME is
-                // holding the key as part of a compose sequence. Also treat
-                // the key that just cancelled a compose (had marked text
-                // before, none now) as composing so it isn't encoded.
-                key.composing = markedText.length > 0 || markedTextBefore
+                // No committed text: a non-text key, or the input method
+                // holding the key as part of a compose sequence.
+                if Ghostty.isComposingControlInput(event.characters, composing: composing) { return }
+                sendKey(
+                    action, event: event, translationEvent: translationEvent,
+                    text: translationEvent.ghosttyCharacters, composing: composing)
+            }
+        }
+
+        private func sendKey(
+            _ action: ghostty_input_action_e,
+            event: NSEvent,
+            translationEvent: NSEvent? = nil,
+            text: String? = nil,
+            composing: Bool = false
+        ) {
+            guard let surface else { return }
+            var key = event.ghosttyKeyEvent(action, translationMods: translationEvent?.modifierFlags)
+            key.composing = composing
+            if let text = text.flatMap(Ghostty.keyEventText) {
+                text.withCString { cString in
+                    key.text = cString
+                    _ = ghostty_surface_key(surface, key)
+                }
+            } else {
                 _ = ghostty_surface_key(surface, key)
+            }
+        }
+
+        /// Text an input method committed, sent as typed text with no key
+        /// or modifiers attached (the key that triggered the commit isn't
+        /// what produced it).
+        private func sendCommittedText(_ action: ghostty_input_action_e, text: String) {
+            guard let surface else { return }
+            var key = ghostty_input_key_s()
+            key.action = action
+            key.keycode = 0
+            key.mods = GHOSTTY_MODS_NONE
+            key.consumed_mods = GHOSTTY_MODS_NONE
+            key.unshifted_codepoint = 0
+            key.composing = false
+            text.withCString { cString in
+                key.text = cString
+                _ = ghostty_surface_key(surface, key)
+            }
+        }
+
+        /// Arrow keys that commit a preedit still move the cursor
+        /// afterwards. Plain left is the exception: Korean input methods
+        /// already leave the caret in place after committing.
+        private static func replaysAfterCommit(_ event: NSEvent) -> Bool {
+            switch Int(event.keyCode) {
+            case kVK_DownArrow, kVK_RightArrow, kVK_UpArrow:
+                return true
+            case kVK_LeftArrow:
+                return !event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
+            default:
+                return false
             }
         }
 
@@ -703,7 +816,7 @@ extension Ghostty.SurfaceView: NSTextInputClient {
 
     func markedRange() -> NSRange {
         guard markedText.length > 0 else { return NSRange() }
-        return NSRange(location: 0, length: markedText.length - 1)
+        return NSRange(location: 0, length: markedText.length)
     }
 
     func selectedRange() -> NSRange {
