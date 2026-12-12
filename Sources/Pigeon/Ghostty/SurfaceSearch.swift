@@ -57,22 +57,32 @@ extension Ghostty.SurfaceView {
         return String(cString: ptr)
     }
 
-    /// The last `lines` non-blank-trailing lines of the screen
-    /// (scrollback + viewport), right-trimmed, optionally capped to the
-    /// last `maxCharacters` characters. Reads only the rows it needs —
-    /// a full-scrollback dump costs megabytes on a long-lived tab.
+    /// The last `lines` lines of the screen (scrollback + viewport),
+    /// soft-wrapped rows joined, right-trimmed, trailing blank lines
+    /// dropped, optionally capped to the last `maxCharacters`
+    /// characters. Reads only the rows it needs — a full-scrollback dump
+    /// costs megabytes on a long-lived tab.
     func screenTail(lines count: Int, maxCharacters: Int? = nil) -> String {
         guard count > 0, let grid = searchGrid() else { return "" }
         let total = totalScreenRows(cols: grid.cols, viewportRows: grid.rows)
-        // Up to a screenful of blank rows can sit below the cursor; read
-        // that much extra so trimming them still leaves `count` lines.
-        let first = max(0, total - count - grid.rows)
-        guard let text = readScreenRows(first, total - 1, cols: grid.cols, rectangle: false)
-        else { return "" }
-        var lines = text.components(separatedBy: "\n").map { line in
-            line.lastIndex(where: { !$0.isWhitespace }).map { String(line[...$0]) } ?? ""
+        // Up to a screenful of blank rows can sit below the cursor, and
+        // wrapped lines span several rows: start with count + a screenful
+        // and widen until the window holds `count` whole lines.
+        var window = count + grid.rows
+        var lines: [String] = []
+        while true {
+            let first = max(0, total - window)
+            guard let text = readScreenRows(first, total - 1, cols: grid.cols, rectangle: false)
+            else { return "" }
+            lines = text.components(separatedBy: "\n").map { line in
+                line.lastIndex(where: { !$0.isWhitespace }).map { String(line[...$0]) } ?? ""
+            }
+            while lines.last?.isEmpty == true { lines.removeLast() }
+            // A window that starts mid-screen may start mid-line.
+            if first > 0, !lines.isEmpty { lines.removeFirst() }
+            if lines.count >= count || first == 0 { break }
+            window *= 2
         }
-        while lines.last?.isEmpty == true { lines.removeLast() }
         var tail = lines.suffix(count).joined(separator: "\n")
         if let maxCharacters, tail.count > maxCharacters {
             tail = String(tail.suffix(maxCharacters))

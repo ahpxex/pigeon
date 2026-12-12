@@ -463,6 +463,27 @@ try {
   check("new rejects unknown agents", (await pigeon("new", tmpdir(), "bash")).code === 1);
   check("new rejects missing directories", (await pigeon("new", "/no/such/dir", "pi")).code === 1);
 
+  // `screen` returns whole logical lines even when every one of them
+  // wraps over several rows. (Own tab: `cat` still holds this one.)
+  const wrapTab: string = (await driver("POST", "/tabs/new")).id;
+  const wrapID = wrapTab.toLowerCase().slice(0, 8);
+  await sleep(1200); // shell prompt
+  await driver("POST", "/input/text",
+    'for i in $(seq 1 200); do printf "w%03d-%0296d\\n" $i 0; done; echo wrap-marker-$((6*7))');
+  await driver("POST", "/input/key", { key: "enter" });
+  await until("wrapped output", async () =>
+    (await pigeon("screen", wrapID, "--lines", "5")).out.includes("wrap-marker-42") || undefined);
+  const wrappedOut = (await pigeon("screen", wrapID, "--lines", "100")).out;
+  await driver("POST", "/tabs/close", { id: wrapTab });
+  const wrapped = wrappedOut
+    .split("\n--- last 100 lines ---\n")[1]?.replace(/\n$/, "").split("\n") ?? [];
+  const rows = wrapped.filter((line) => /^w\d{3}-/.test(line));
+  check("screen: 100 logical lines of wrapped output", wrapped.length === 100,
+    `got ${wrapped.length}`);
+  check("screen: wrapped lines come back whole, none cut",
+    rows.length >= 95 && rows.every((line) => /^w\d{3}-0{296}$/.test(line)),
+    `${rows.length} rows; first: ${rows[0]?.slice(0, 40)}`);
+
   // --- off -----------------------------------------------------------------------
   await driver("POST", "/remote/enable", { enabled: false });
   const t1 = Date.now();
