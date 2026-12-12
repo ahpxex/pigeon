@@ -359,19 +359,25 @@ struct FileNode: Identifiable {
     var displayName: String { url.lastPathComponent }
 
     /// Entries of a directory: directories first, then files, both
-    /// name-sorted. Empty array for an empty directory.
+    /// name-sorted. Empty array for an empty directory. Blocking file
+    /// system work: call it off the main thread.
     static func loadChildren(of url: URL) -> [FileNode] {
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles])
         else { return [] }
         var dirs: [FileNode] = []
         var files: [FileNode] = []
         for entry in entries {
-            var isDir: ObjCBool = false
-            let isDirectory = FileManager.default.fileExists(
-                atPath: entry.path, isDirectory: &isDir) && isDir.boolValue
+            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            var isDirectory = values?.isDirectory ?? false
+            if values?.isSymbolicLink == true {
+                // A link to a directory browses like one: follow it.
+                var isDir: ObjCBool = false
+                isDirectory = FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDir)
+                    && isDir.boolValue
+            }
             if isDirectory {
                 dirs.append(FileNode(url: entry, isDirectory: true))
             } else {
@@ -386,8 +392,9 @@ struct FileNode: Identifiable {
     }
 }
 
-/// One directory's entries as tree rows. Children load on first appear
-/// (the level only enters the hierarchy once its parent expands).
+/// One directory's entries as tree rows. Children load once, off the
+/// main thread, when the level first appears (it only enters the
+/// hierarchy once its parent expands).
 private struct FileTreeLevel: View {
     let directory: URL
     let depth: Int
@@ -410,9 +417,13 @@ private struct FileTreeLevel: View {
                 }
             }
         }
-        .onAppear {
+        .task {
             guard entries == nil else { return }
-            entries = FileNode.loadChildren(of: directory)
+            let directory = directory
+            let loaded = await Task.detached(priority: .userInitiated) {
+                FileNode.loadChildren(of: directory)
+            }.value
+            entries = loaded
         }
     }
 }
@@ -424,12 +435,11 @@ private struct FileTreeRow: View {
     @ObservedObject var selection: FileSelection
 
     @State private var isExpanded = false
-    @State private var children: [FileNode]?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             row
-            if isExpanded, children != nil {
+            if isExpanded {
                 FileTreeLevel(directory: node.url, depth: depth + 1, selection: selection)
             }
         }
@@ -465,9 +475,6 @@ private struct FileTreeRow: View {
         .contentShape(Rectangle())
         .onTapGesture {
             if node.isDirectory {
-                if children == nil {
-                    children = FileNode.loadChildren(of: node.url)
-                }
                 isExpanded.toggle()
             } else {
                 selection.select(node.url)
