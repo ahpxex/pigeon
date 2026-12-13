@@ -113,6 +113,11 @@ private struct PairingSheet: View {
                             .padding(12)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
                     }
+                    // The phone shows the same before pairing from a link it
+                    // didn't scan, so a look-alike Mac can be told apart.
+                    Text("This Mac: \(pairing.code.fingerprint)")
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(remaining(until: pairing.expires, now: context.date))
                             .font(.caption)

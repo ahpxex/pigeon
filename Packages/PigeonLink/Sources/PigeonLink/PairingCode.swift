@@ -34,6 +34,18 @@ public struct PairingCode: Equatable, Sendable {
         SHA256.hash(data: key).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The Mac's key as people compare it: the first 80 bits of its id in
+    /// five groups of four, uppercase ("A43C-C200-5C7A-4F87-0A2F"). The Mac
+    /// shows it next to its code and the phone shows it before pairing from
+    /// a link it didn't scan itself, so a link naming a look-alike Mac
+    /// (same name, different key) can be told apart.
+    public var fingerprint: String { PairingCode.fingerprint(for: macKey) }
+
+    public static func fingerprint(for key: Data) -> String {
+        let hex = Array(macID(for: key).uppercased().prefix(20))
+        return stride(from: 0, to: hex.count, by: 4).map { String(hex[$0..<$0 + 4]) }.joined(separator: "-")
+    }
+
     public var url: URL {
         var components = URLComponents()
         components.scheme = "pigeon"
