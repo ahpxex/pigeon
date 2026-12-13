@@ -9,8 +9,14 @@ struct HookReport {
     let event: String
     /// pi | claude-code | codex
     let source: String?
-    /// The user's message (busy).
+    /// The user's message (busy). Nil for a turn the agent started itself.
     let prompt: String?
+    /// busy: the agent started this turn on its own, not on a message from
+    /// the user. Claude Code fires UserPromptSubmit for a turn it starts on
+    /// a background task's notification, with its <task-notification>
+    /// envelope as the "prompt" (the transcript marks that entry with
+    /// `origin.kind == "task-notification"`).
+    let selfStarted: Bool
     /// The agent's final message of the turn (idle).
     let reply: String?
     /// What the agent is waiting for (attention).
@@ -29,6 +35,7 @@ struct HookReport {
     let sessionID: String?
 
     static let events: Set<String> = ["busy", "idle", "ping", "attention"]
+    private static let notificationEnvelope = "<task-notification>"
 
     init?(json: [String: Any]) {
         // The reporter splices pigeon_* keys in last; they are the
@@ -38,7 +45,9 @@ struct HookReport {
         else { return nil }
         self.event = event
         source = (json["pigeon_source"] as? String) ?? (json["source"] as? String)
-        prompt = Self.text(json["prompt"])
+        let prompt = Self.text(json["prompt"])
+        selfStarted = prompt?.hasPrefix(Self.notificationEnvelope) == true
+        self.prompt = selfStarted ? nil : prompt
         reply = Self.text(json["last_assistant_message"]) ?? Self.text(json["reply"])
         message = Self.text(json["message"])
         attentionCleared = json["cleared"] as? Bool == true
@@ -54,6 +63,7 @@ struct HookReport {
         self.source = source
         self.prompt = prompt
         self.reply = reply
+        selfStarted = false
         message = nil
         attentionCleared = false
         notificationType = nil

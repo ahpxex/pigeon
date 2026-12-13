@@ -140,6 +140,9 @@ try {
   const agent = await startStandIn();
   const fire = (event: string, source: string, input: unknown) =>
     agentHook(agent.port, event, source, input);
+  const myOutline = async () => (await driver("GET", "/outline/state"))[surface];
+  const mySubmits = async () => (await driver("GET", "/titles/state")).tabs
+    .find((t: any) => t.id === tabID)?.submitCount;
 
   // --- transport ------------------------------------------------------------
   const sock = statSync(state.socket);
@@ -264,6 +267,26 @@ try {
     (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID)?.state === "idle"
       && (await pigeonJSON("events", "--since", String(beforeCompact), "--wait", "0")).events
         .some((e: any) => e.kind === "started"));
+
+  // Claude Code starts a turn by itself when a background task finishes:
+  // UserPromptSubmit with the notification as the prompt. The agent is
+  // busy, but nobody asked anything — no prompt, no new submission.
+  const submitsBefore = await mySubmits();
+  const outlineBefore = (await myOutline())?.entries;
+  await fire("busy", "claude-code", {
+    hook_event_name: "UserPromptSubmit", session_id: "conv-2",
+    prompt: "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>",
+  }).output;
+  check("a turn the agent starts itself shows busy", (await tab())?.busy === true);
+  check("…isn't a submission", (await mySubmits()) === submitsBefore,
+    `${submitsBefore} → ${await mySubmits()}`);
+  check("…nor a prompt in the outline", (await myOutline())?.entries === outlineBefore);
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "task done", session_id: "conv-2",
+  }).output;
+  const selfStarted = (await pigeonJSON("show", shortID)).exchanges.at(-1);
+  check("…its reply is recorded without a prompt",
+    selfStarted?.prompt === null && selfStarted?.reply === "task done", JSON.stringify(selfStarted));
 
   // --- attention -------------------------------------------------------------
   await fire("attention", "claude-code", {

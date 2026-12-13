@@ -102,7 +102,9 @@ final class TabActivityMonitor {
         switch event {
         case "busy":
             let startsInterval = activity.busyStartedAt == nil
-            if startsInterval || prompt != nil {
+            // A turn the agent started itself (a background task finished)
+            // is work, not a submission: no new title, no history entry.
+            if (startsInterval && !report.selfStarted) || prompt != nil {
                 activity.workSecondsAtSubmit = activity.workSeconds
                 activity.submitCount += 1
             }
