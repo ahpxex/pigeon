@@ -20,8 +20,10 @@ import os
 /// here: the terminal never waits for a phone.
 ///
 /// Threads: the receive loop and the send loop run as tasks; the
-/// subscription's wake comes from the kernel's thread. All state is under
-/// `lock`, which is never held while calling the kernel or awaiting.
+/// subscription's wake comes from the kernel's thread, with the terminal
+/// locked. All state is under `lock`, which is never held while calling
+/// the kernel or awaiting. The wake path takes only `wakeLock` (held for
+/// a pointer read), so a busy `lock` can never stall the terminal.
 final class MobileLink: @unchecked Sendable {
     static let window = 1 << 20
     static let maxStreams = 32
@@ -37,7 +39,15 @@ final class MobileLink: @unchecked Sendable {
 
     private let lock = NSLock()
     private var streams: [UInt32: Stream] = [:]
-    private var connection: Connection?
+    private var connection: Connection? {
+        didSet {
+            wakeLock.lock()
+            wakeTarget = connection?.continuation
+            wakeLock.unlock()
+        }
+    }
+    private let wakeLock = NSLock()
+    private var wakeTarget: AsyncStream<Void>.Continuation?
     private var grace: DispatchWorkItem?
 
     /// Runs on the main queue when the grace period ends with no phone
@@ -247,9 +257,9 @@ final class MobileLink: @unchecked Sendable {
     /// Something may be ready to send. Called from the kernel's thread
     /// (with the terminal locked): only signals.
     private func wake() {
-        lock.lock()
-        let continuation = connection?.continuation
-        lock.unlock()
+        wakeLock.lock()
+        let continuation = wakeTarget
+        wakeLock.unlock()
         continuation?.yield()
     }
 
@@ -356,15 +366,23 @@ final class MobileLink: @unchecked Sendable {
             connection.continuation.yield()
         case .resync(let id):
             locked {
-                guard let stream = streams[id] else { return }
+                // A finished stream has nothing to resync, and its unsent
+                // frames include `closed`.
+                guard let stream = streams[id], !stream.finished else { return }
                 // Frames not sent yet precede the coming snapshot: useless.
-                stream.entries.removeSubrange(stream.sentCount...)
+                // Their numbers are reused, so the phone sees no gap.
+                if stream.hasUnsent {
+                    stream.nextSeq = stream.entries[stream.sentCount].seq
+                    stream.entries.removeSubrange(stream.sentCount...)
+                }
                 stream.subscription?.resync()
             }
         case .text(let tab, let text):
             await input(tab: tab, on: connection) { $0.typeRemoteText(text) }
         case .paste(let tab, let text):
-            await input(tab: tab, on: connection) { $0.pasteRemoteText(text) }
+            await input(tab: tab, on: connection) { view in
+                if let problem = view.pasteRemoteText(text) { self.reply(.error(problem), on: connection) }
+            }
         case .key(let tab, let key):
             if key.mods.contains(.cmd) {
                 reply(.error("⌘ shortcuts aren't sent to the Mac"), on: connection)

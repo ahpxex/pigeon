@@ -59,6 +59,10 @@ final class MobileService: ObservableObject {
     private var feedListener: UUID?
     private var pairingExpiry: DispatchWorkItem?
     private let queue = DispatchQueue(label: "pigeon.mobile.listener")
+    /// Bumped by stop(): a handshake that began before can't finish after.
+    private var generation = 0
+    /// Connections still in their handshake, closed by stop().
+    private var handshaking: [ObjectIdentifier: LinkTransport] = [:]
 
     private init() {
         isEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
@@ -105,6 +109,9 @@ final class MobileService: ObservableObject {
     }
 
     private func stop() {
+        generation += 1
+        for transport in handshaking.values { transport.close() }
+        handshaking.removeAll()
         listener?.cancel()
         listener = nil
         port = nil
@@ -238,11 +245,16 @@ final class MobileService: ObservableObject {
         }
         let transport = FramedTCPTransport(connection: connection)
         let secret = activeSecret
-        Task { await serve(transport, macKey: macKey, pairingSecret: secret) }
+        let generation = self.generation
+        handshaking[ObjectIdentifier(transport)] = transport
+        Task {
+            await serve(transport, macKey: macKey, pairingSecret: secret, generation: generation)
+            handshaking.removeValue(forKey: ObjectIdentifier(transport))
+        }
     }
 
     private func serve(_ transport: LinkTransport, macKey: Curve25519.KeyAgreement.PrivateKey,
-                       pairingSecret: Data?) async {
+                       pairingSecret: Data?, generation: Int) async {
         // Nobody holds a connection open without finishing the handshake.
         let deadline = Task {
             try await Task.sleep(nanoseconds: UInt64(Self.handshakeDeadline * 1_000_000_000))
@@ -275,6 +287,12 @@ final class MobileService: ObservableObject {
             return
         }
         deadline.cancel()
+        handshaking.removeValue(forKey: ObjectIdentifier(transport))
+        // Turned off (or off and on again) while this handshake ran.
+        guard generation == self.generation, isEnabled else {
+            channel.close()
+            return
+        }
         let deviceID = channel.remoteKey.base64EncodedString()
         if admitted.pairing {
             guard let pairingSecret,

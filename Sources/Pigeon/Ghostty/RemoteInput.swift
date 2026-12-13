@@ -123,8 +123,24 @@ extension Ghostty.SurfaceView {
     }
 
     /// Pasted text: bracketed paste when the program asked for it.
-    func pasteRemoteText(_ text: String) {
-        sendText(text)
+    /// Returns why it was refused: control characters other than newline
+    /// and tab (the rule `pigeon send` follows), because ESC in pasted
+    /// text could end the bracketed paste early and turn the rest into
+    /// keystrokes. CRLF and lone CR line endings count as newlines.
+    func pasteRemoteText(_ text: String) -> String? {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if let control = normalized.unicodeScalars.first(where: { scalar in
+            switch scalar.value {
+            case 0x0A, 0x09: return false
+            case 0x00..<0x20, 0x7F...0x9F: return true
+            default: return false
+            }
+        }) {
+            return "the pasted text contains a control character (U+\(String(format: "%04X", control.value)))"
+        }
+        sendText(normalized)
+        return nil
     }
 
     private struct KeySpec {
