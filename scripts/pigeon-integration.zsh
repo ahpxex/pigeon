@@ -84,6 +84,7 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
             functions -c _zsh_highlight_highlighter_main_predicate _pigeon_orig_main_predicate
         fi
         _zsh_highlight_highlighter_main_predicate() {
+            local REPLY  # the predicate's result; the user's $REPLY stays
             _pigeon_line_is_prose && return 1
             if (( $+functions[_pigeon_orig_main_predicate] )); then
                 _pigeon_orig_main_predicate
@@ -101,6 +102,7 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
     # is back in normal mode (Ctrl+C, the y/N read from /dev/tty) — inside
     # the widget it would still be in zle's raw mode.
     _pigeon_accept_line() {
+        local REPLY  # the predicate's result; the user's $REPLY stays
         if _pigeon_line_is_prose; then
             # A leading space keeps the line out of history, as
             # hist_ignore_space does for commands.
