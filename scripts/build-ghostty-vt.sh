@@ -27,6 +27,7 @@ if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   exit 1
 fi
 
+ghostty_patches_applied "$ROOT" || exit 1
 KERNEL_VERSION=$(ghostty_kernel_version "$ROOT")
 
 cd "$ROOT/vendor/ghostty"
