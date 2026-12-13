@@ -240,16 +240,20 @@ final class TerminalBroadcast: @unchecked Sendable {
         sub.frames = []
         sub.queuedBytes = 0
         lock.unlock()
-        // Merge consecutive output here, off the kernel's thread.
+        // Merge consecutive output here, off the kernel's thread, into one
+        // growing buffer per run (appending to the previous frame's copy
+        // would recopy the run for every event: quadratic in a flood).
         var merged: [Frame] = []
-        merged.reserveCapacity(frames.count)
+        var run = Data()
         for frame in frames {
-            if case .output(let bytes) = frame, case .output(let previous)? = merged.last {
-                merged[merged.count - 1] = .output(previous + bytes)
-            } else {
-                merged.append(frame)
+            if case .output(let bytes) = frame {
+                run.append(bytes)
+                continue
             }
+            if !run.isEmpty { merged.append(.output(run)); run = Data() }
+            merged.append(frame)
         }
+        if !run.isEmpty { merged.append(.output(run)) }
         return merged
     }
 
