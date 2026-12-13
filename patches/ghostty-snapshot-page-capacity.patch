@@ -1,0 +1,942 @@
+diff --git a/src/terminal/snapshot/page.zig b/src/terminal/snapshot/page.zig
+index 995d7d5..ba59386 100644
+--- a/src/terminal/snapshot/page.zig
++++ b/src/terminal/snapshot/page.zig
+@@ -136,6 +136,11 @@ const PayloadDecodeError = std.Io.Reader.Error ||
+ /// Errors possible while encoding a complete PAGE record.
+ pub const EncodeError = PayloadEncodeError || record.Writer.FinishError;
+ 
++/// Errors possible while decoding a PAGE_ROW_CAPACITY record.
++const RowCapacityDecodeError = std.Io.Reader.Error ||
++    record.Reader.FinishError ||
++    record.NextHeaderError;
++
+ /// Encode one complete PAGE record from a native page.
+ ///
+ /// The payload is built in the stream's reusable record buffer. If payload
+@@ -144,6 +149,16 @@ pub fn encode(
+     page: *const TerminalPage,
+     destination: *record.Writer,
+ ) EncodeError!void {
++    // A page with room for more rows says so first, so a restored copy
++    // grows in place exactly like the original instead of allocating its
++    // successor (and pruning scrollback) rows early.
++    if (page.capacity.rows > page.size.rows) {
++        const capacity_payload = destination.begin(.page_row_capacity);
++        errdefer destination.cancel();
++        try io.writeInt(capacity_payload, u16, page.capacity.rows);
++        try destination.finish();
++    }
++
+     const payload = destination.begin(.page);
+     errdefer destination.cancel();
+     try encodePayload(page, payload);
+@@ -152,7 +167,7 @@ pub fn encode(
+ 
+ /// Errors possible while decoding and validating a complete PAGE record.
+ pub const DecodeError = PayloadDecodeError ||
+-    record.Reader.FinishError ||
++    RowCapacityDecodeError ||
+     TerminalPage.IntegrityError ||
+     error{
+         /// The record is valid but is not a PAGE.
+@@ -195,6 +210,9 @@ pub fn decode(
+ pub const Decoder = struct {
+     record_reader: record.Reader,
+     header: Header,
++    /// Row capacity from a PAGE_ROW_CAPACITY record before the PAGE; never
++    /// below the page's rows.
++    row_capacity: u16,
+ 
+     /// Begin decoding one PAGE record and expose its required capacity.
+     /// After this, call `capacity` to get the capacity to allocate
+@@ -215,18 +233,39 @@ pub const Decoder = struct {
+         reader: *std.Io.Reader,
+         record_header: record.Header,
+     ) DecodeError!void {
+-        self.record_reader.initHeader(reader, record_header);
++        // A PAGE_ROW_CAPACITY record may precede the PAGE.
++        var page_header = record_header;
++        var row_capacity: ?u16 = null;
++        if (page_header.tag == .page_row_capacity) {
++            row_capacity = try decodeRowCapacity(reader, page_header);
++            page_header = try record.nextHeader(reader);
++        }
++
++        self.record_reader.initHeader(reader, page_header);
+         if (self.record_reader.header.tag != .page) {
+             return error.UnexpectedRecordTag;
+         }
+ 
+         self.header = try Header.decode(self.record_reader.payloadReader());
+-        _ = try self.header.pageCapacity();
++        var cap = try self.header.pageCapacity();
++        self.row_capacity = cap.rows;
++
++        // Degrade to an exactly full page when the hint is smaller than
++        // the page or would make it too large.
++        if (row_capacity) |rows| if (rows > cap.rows) {
++            cap.rows = rows;
++            if (TerminalPage.layout(cap).total_size <= max_page_size) {
++                self.row_capacity = rows;
++            }
++        };
+     }
+ 
+-    /// Return the exact native capacity advertised by the PAGE header.
++    /// Return the native capacity to allocate: the PAGE header's, with the
++    /// row capacity of a preceding PAGE_ROW_CAPACITY record.
+     pub fn capacity(self: *const Decoder) TerminalPageCapacity {
+-        return self.header.pageCapacity() catch unreachable;
++        var cap = self.header.pageCapacity() catch unreachable;
++        cap.rows = self.row_capacity;
++        return cap;
+     }
+ 
+     /// Largest remaining PAGE payload staged into one contiguous buffer.
+@@ -313,8 +352,7 @@ pub const Decoder = struct {
+ };
+ 
+ /// Errors possible while discarding one PAGE record without decoding it.
+-pub const DiscardError = record.Reader.FinishError ||
+-    std.Io.Reader.Error ||
++pub const DiscardError = RowCapacityDecodeError ||
+     error{
+         /// The record is valid but is not a PAGE.
+         UnexpectedRecordTag,
+@@ -333,8 +371,15 @@ pub fn discard(
+     source: *std.Io.Reader,
+     record_header: record.Header,
+ ) DiscardError!void {
++    // A PAGE_ROW_CAPACITY record belongs to the PAGE after it.
++    var page_header = record_header;
++    if (page_header.tag == .page_row_capacity) {
++        _ = try decodeRowCapacity(source, page_header);
++        page_header = try record.nextHeader(source);
++    }
++
+     var record_reader: record.Reader = undefined;
+-    record_reader.initHeader(source, record_header);
++    record_reader.initHeader(source, page_header);
+     if (record_reader.header.tag != .page) {
+         return error.UnexpectedRecordTag;
+     }
+@@ -344,6 +389,18 @@ pub fn discard(
+     try record_reader.finish();
+ }
+ 
++/// Read one complete PAGE_ROW_CAPACITY record (its header already read).
++fn decodeRowCapacity(
++    source: *std.Io.Reader,
++    record_header: record.Header,
++) RowCapacityDecodeError!u16 {
++    var record_reader: record.Reader = undefined;
++    record_reader.initHeader(source, record_header);
++    const rows = try io.readInt(record_reader.payloadReader(), u16);
++    try record_reader.finish();
++    return rows;
++}
++
+ /// Encode a PAGE payload directly from a native page.
+ fn encodePayload(
+     page: *const TerminalPage,
+@@ -1856,6 +1913,71 @@ test "discard consumes exactly one PAGE record" {
+     );
+ }
+ 
++test "framed PAGE keeps the row capacity of a partly filled page" {
++    const testing = std.testing;
++
++    var page = try TerminalPage.init(.{ .cols = 4, .rows = 8 });
++    defer page.deinit();
++    page.size.rows = 3;
++    page.getRowAndCell(0, 2).cell.* = .init('z');
++
++    var encoded: std.Io.Writer.Allocating = .init(testing.allocator);
++    defer encoded.deinit();
++    var stream: record.Writer = .init(testing.allocator, &encoded.writer);
++    defer stream.deinit();
++    try encode(&page, &stream);
++    try encoded.writer.writeAll("next");
++
++    // Restored with room for the same rows, holding the same three.
++    var source: std.Io.Reader = .fixed(encoded.written());
++    var decoded = try decode(&source, try record.nextHeader(&source), testing.allocator);
++    defer decoded.deinit();
++    try testing.expectEqual(@as(u16, 8), decoded.capacity.rows);
++    try testing.expectEqual(@as(u16, 3), decoded.size.rows);
++    try testing.expectEqual(@as(u21, 'z'), decoded.getRowAndCell(0, 2).cell.codepoint());
++    try testing.expectEqualStrings("next", try source.take(4));
++
++    // Discarding consumes both records.
++    var discard_source: std.Io.Reader = .fixed(encoded.written());
++    try discard(&discard_source, try record.nextHeader(&discard_source));
++    try testing.expectEqualStrings("next", try discard_source.take(4));
++
++    // A full page writes no capacity record.
++    page.size.rows = 8;
++    var full: std.Io.Writer.Allocating = .init(testing.allocator);
++    defer full.deinit();
++    var full_stream: record.Writer = .init(testing.allocator, &full.writer);
++    defer full_stream.deinit();
++    try encode(&page, &full_stream);
++    var full_source: std.Io.Reader = .fixed(full.written());
++    try testing.expectEqual(record.Tag.page, (try record.nextHeader(&full_source)).tag);
++}
++
++test "framed PAGE ignores a row capacity smaller than the page" {
++    const testing = std.testing;
++
++    var page = try TerminalPage.init(.{ .cols = 2, .rows = 4 });
++    defer page.deinit();
++
++    var encoded: std.Io.Writer.Allocating = .init(testing.allocator);
++    defer encoded.deinit();
++    var stream: record.Writer = .init(testing.allocator, &encoded.writer);
++    defer stream.deinit();
++    {
++        const payload = stream.begin(.page_row_capacity);
++        errdefer stream.cancel();
++        try io.writeInt(payload, u16, 1);
++        try stream.finish();
++    }
++    try encode(&page, &stream);
++
++    var source: std.Io.Reader = .fixed(encoded.written());
++    var decoded = try decode(&source, try record.nextHeader(&source), testing.allocator);
++    defer decoded.deinit();
++    try testing.expectEqual(@as(u16, 4), decoded.capacity.rows);
++    try testing.expectEqual(@as(u16, 4), decoded.size.rows);
++}
++
+ test "decode ignores empty hyperlink strings" {
+     const header: Header = .{
+         .columns = 1,
+diff --git a/src/terminal/snapshot/record.zig b/src/terminal/snapshot/record.zig
+index 0b49b30..ab5321f 100644
+--- a/src/terminal/snapshot/record.zig
++++ b/src/terminal/snapshot/record.zig
+@@ -128,6 +128,13 @@ pub const Tag = enum(u16) {
+     /// before this record. Optional. See `kitty.zig`.
+     kitty_image_page_placements = 10,
+ 
++    /// The row capacity of the PAGE right after this record, when that page
++    /// has room for more rows than it holds (a screen's newest page usually
++    /// does). Optional: without it the page is restored exactly full, which
++    /// changes only when its successor is allocated, and so when scrollback
++    /// limits prune. See `page.zig`.
++    page_row_capacity = 11,
++
+     _,
+ 
+     /// Returns true if this build decodes records with this tag, and false
+@@ -149,6 +156,7 @@ pub const Tag = enum(u16) {
+             .ready,
+             .finish,
+             .continuation,
++            .page_row_capacity,
+             => true,
+ 
+             // A build without Kitty graphics skips these records and
+diff --git a/src/terminal/snapshot/snapshot.ksy b/src/terminal/snapshot/snapshot.ksy
+index 1c2135f..259ca27 100644
+--- a/src/terminal/snapshot/snapshot.ksy
++++ b/src/terminal/snapshot/snapshot.ksy
+@@ -50,6 +50,7 @@ enums:
+     8: kitty_image_storage
+     9: kitty_image_payload
+     10: kitty_image_page_placements
++    11: page_row_capacity
+   kitty_format:
+     0: rgb
+     1: rgba
+@@ -218,6 +219,7 @@ types:
+             8: kitty_image_storage_payload
+             9: kitty_image_payload_payload
+             10: kitty_image_page_placements_payload
++            11: page_row_capacity_payload
+ 
+   record_header_any:
+     doc: |
+@@ -1455,6 +1457,17 @@ types:
+       - id: data
+         size: len_data
+ 
++  page_row_capacity_payload:
++    doc: |
++      Optional, right before a PAGE record: that page's row capacity when it
++      has room for more rows than it holds. A decoder that knows it restores
++      the page with the same room, so the restored terminal grows into it
++      (and prunes scrollback) exactly when the original does. Smaller than
++      the page's rows, or too large for a page, it is ignored.
++    seq:
++      - id: rows
++        type: u2
++
+   kitty_image_page_placements_payload:
+     doc: Placements pinned to the preceding history PAGE, parents first.
+     seq:
+diff --git a/src/terminal/snapshot/testdata/complete-v1.hex b/src/terminal/snapshot/testdata/complete-v1.hex
+index 1fa59f6..7c7ba9c 100644
+--- a/src/terminal/snapshot/testdata/complete-v1.hex
++++ b/src/terminal/snapshot/testdata/complete-v1.hex
+@@ -89,32 +89,35 @@ ee ee 80 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000045a
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000046a
+ 
+-# offset 0x0000047a: page record, payload 38 bytes
+-03 00 26 00 00 00 62 1c ab 7b 02 00 03 00 00 00 # 0x0000047a
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 03 02 # 0x0000048a
+-00 72 6e 03 02 00 61 74 02 01 00 65 00 00 00 00 # 0x0000049a
++# offset 0x0000047a: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 14 6c 46 96 90 3e # 0x0000047a
+ 
+-# offset 0x000004aa: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x000004aa
++# offset 0x00000486: page record, payload 38 bytes
++03 00 26 00 00 00 62 1c ab 7b 02 00 03 00 00 00 # 0x00000486
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 03 02 # 0x00000496
++00 72 6e 03 02 00 61 74 02 01 00 65 00 00 00 00 # 0x000004a6
+ 
+-# offset 0x000004b4: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x000004b4
++# offset 0x000004b6: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x000004b6
+ 
+-# offset 0x000004be: history record, payload 6 bytes
+-04 00 06 00 00 00 20 32 ed e1 00 00 02 00 00 00 # 0x000004be
++# offset 0x000004c0: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x000004c0
+ 
+-# offset 0x000004ce: page record, payload 31 bytes
+-03 00 1f 00 00 00 4a ed 2f c2 02 00 02 00 00 00 # 0x000004ce
+-00 00 10 00 c0 00 00 04 00 00 00 08 00 00 00 01 # 0x000004de
+-00 42 00 00 00 00 00 00 00 # 0x000004ee
++# offset 0x000004ca: history record, payload 6 bytes
++04 00 06 00 00 00 20 32 ed e1 00 00 02 00 00 00 # 0x000004ca
+ 
+-# offset 0x000004f7: page record, payload 31 bytes
+-03 00 1f 00 00 00 23 6a 6b 19 02 00 02 00 00 00 # 0x000004f7
+-00 00 10 00 c0 00 00 04 00 00 00 08 00 00 00 01 # 0x00000507
+-00 41 00 00 00 00 00 00 00 # 0x00000517
++# offset 0x000004da: page record, payload 31 bytes
++03 00 1f 00 00 00 4a ed 2f c2 02 00 02 00 00 00 # 0x000004da
++00 00 10 00 c0 00 00 04 00 00 00 08 00 00 00 01 # 0x000004ea
++00 42 00 00 00 00 00 00 00 # 0x000004fa
+ 
+-# offset 0x00000520: history record, payload 6 bytes
+-04 00 06 00 00 00 b8 7a ba b1 01 00 00 00 00 00 # 0x00000520
++# offset 0x00000503: page record, payload 31 bytes
++03 00 1f 00 00 00 23 6a 6b 19 02 00 02 00 00 00 # 0x00000503
++00 00 10 00 c0 00 00 04 00 00 00 08 00 00 00 01 # 0x00000513
++00 41 00 00 00 00 00 00 00 # 0x00000523
+ 
+-# offset 0x00000530: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x00000530
++# offset 0x0000052c: history record, payload 6 bytes
++04 00 06 00 00 00 b8 7a ba b1 01 00 00 00 00 00 # 0x0000052c
++
++# offset 0x0000053c: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x0000053c
+diff --git a/src/terminal/snapshot/testdata/kitty-alternate-v1.hex b/src/terminal/snapshot/testdata/kitty-alternate-v1.hex
+index f7faaa3..36a440c 100644
+--- a/src/terminal/snapshot/testdata/kitty-alternate-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-alternate-v1.hex
+@@ -75,59 +75,65 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 # 0x00000404
+-
+-# offset 0x0000040c: kitty_image_storage record, payload 98 bytes
+-08 00 62 00 00 00 9a ed fa 3f 00 00 ff ff ff 7f # 0x0000040c
+-01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x0000041c
+-00 00 00 00 00 01 00 00 00 01 00 00 00 01 00 04 # 0x0000042c
+-00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x0000043c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000044c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000045c
+-00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000046c
+-
+-# offset 0x00000478: screen record, payload 54 bytes
+-02 00 36 00 00 00 f9 c5 24 45 01 00 01 00 00 00 # 0x00000478
+-00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 # 0x00000488
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000498
+-00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004a8
+-
+-# offset 0x000004b8: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000004b8
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000004c8
+-00 00 00 00 00 00 00 00 # 0x000004d8
+-
+-# offset 0x000004e0: kitty_image_storage record, payload 98 bytes
+-08 00 62 00 00 00 9d dc 50 2f 01 00 ff ff ff 7f # 0x000004e0
+-01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x000004f0
+-00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 03 # 0x00000500
+-00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x00000510
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000520
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000530
+-00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000540
+-
+-# offset 0x0000054c: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x0000054c
+-
+-# offset 0x00000556: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x00000556
+-
+-# offset 0x00000560: kitty_image_payload record, payload 21 bytes
+-09 00 15 00 00 00 43 35 15 da 01 00 01 00 00 00 # 0x00000560
+-01 00 00 00 03 00 00 00 00 00 00 00 02 02 02 # 0x00000570
+-
+-# offset 0x0000057f: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x0000057f
+-
+-# offset 0x0000058f: history record, payload 6 bytes
+-04 00 06 00 00 00 b8 7a ba b1 01 00 00 00 00 00 # 0x0000058f
+-
+-# offset 0x0000059f: kitty_image_payload record, payload 22 bytes
+-09 00 16 00 00 00 9b 54 a9 ad 00 00 01 00 00 00 # 0x0000059f
+-01 00 00 00 04 00 00 00 00 00 00 00 01 01 01 ff # 0x000005af
+-
+-# offset 0x000005bf: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x000005bf
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
++
++# offset 0x000003f0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 # 0x00000410
++
++# offset 0x00000418: kitty_image_storage record, payload 98 bytes
++08 00 62 00 00 00 9a ed fa 3f 00 00 ff ff ff 7f # 0x00000418
++01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x00000428
++00 00 00 00 00 01 00 00 00 01 00 00 00 01 00 04 # 0x00000438
++00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x00000448
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000458
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000468
++00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000478
++
++# offset 0x00000484: screen record, payload 54 bytes
++02 00 36 00 00 00 f9 c5 24 45 01 00 01 00 00 00 # 0x00000484
++00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 # 0x00000494
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004a4
++00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004b4
++
++# offset 0x000004c4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000004c4
++
++# offset 0x000004d0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000004d0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000004e0
++00 00 00 00 00 00 00 00 # 0x000004f0
++
++# offset 0x000004f8: kitty_image_storage record, payload 98 bytes
++08 00 62 00 00 00 9d dc 50 2f 01 00 ff ff ff 7f # 0x000004f8
++01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x00000508
++00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 03 # 0x00000518
++00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x00000528
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000538
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000548
++00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000558
++
++# offset 0x00000564: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x00000564
++
++# offset 0x0000056e: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x0000056e
++
++# offset 0x00000578: kitty_image_payload record, payload 21 bytes
++09 00 15 00 00 00 43 35 15 da 01 00 01 00 00 00 # 0x00000578
++01 00 00 00 03 00 00 00 00 00 00 00 02 02 02 # 0x00000588
++
++# offset 0x00000597: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x00000597
++
++# offset 0x000005a7: history record, payload 6 bytes
++04 00 06 00 00 00 b8 7a ba b1 01 00 00 00 00 00 # 0x000005a7
++
++# offset 0x000005b7: kitty_image_payload record, payload 22 bytes
++09 00 16 00 00 00 9b 54 a9 ad 00 00 01 00 00 00 # 0x000005b7
++01 00 00 00 04 00 00 00 00 00 00 00 01 01 01 ff # 0x000005c7
++
++# offset 0x000005d7: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x000005d7
+diff --git a/src/terminal/snapshot/testdata/kitty-animation-v1.hex b/src/terminal/snapshot/testdata/kitty-animation-v1.hex
+index a00741f..72b2b0c 100644
+--- a/src/terminal/snapshot/testdata/kitty-animation-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-animation-v1.hex
+@@ -75,46 +75,49 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 # 0x00000404
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x0000040c: kitty_image_storage record, payload 143 bytes
+-08 00 8f 00 00 00 7e 16 c5 8d 00 00 ff ff ff 7f # 0x0000040c
+-01 00 00 00 01 00 00 00 01 00 00 00 00 05 00 00 # 0x0000041c
+-00 00 00 00 00 02 00 00 00 01 00 00 00 01 00 08 # 0x0000042c
+-00 00 00 00 00 00 00 01 02 02 00 00 00 00 00 00 # 0x0000043c
+-00 01 00 00 00 1e 00 00 00 02 00 00 00 32 00 00 # 0x0000044c
+-00 08 00 00 00 00 00 00 00 46 00 00 00 08 00 00 # 0x0000045c
+-00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 # 0x0000046c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000047c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000048c
+-00 00 00 00 00 00 00 00 00 # 0x0000049c
++# offset 0x000003f0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 # 0x00000410
+ 
+-# offset 0x000004a5: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x000004a5
++# offset 0x00000418: kitty_image_storage record, payload 143 bytes
++08 00 8f 00 00 00 7e 16 c5 8d 00 00 ff ff ff 7f # 0x00000418
++01 00 00 00 01 00 00 00 01 00 00 00 00 05 00 00 # 0x00000428
++00 00 00 00 00 02 00 00 00 01 00 00 00 01 00 08 # 0x00000438
++00 00 00 00 00 00 00 01 02 02 00 00 00 00 00 00 # 0x00000448
++00 01 00 00 00 1e 00 00 00 02 00 00 00 32 00 00 # 0x00000458
++00 08 00 00 00 00 00 00 00 46 00 00 00 08 00 00 # 0x00000468
++00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 # 0x00000478
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000488
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000498
++00 00 00 00 00 00 00 00 00 # 0x000004a8
+ 
+-# offset 0x000004af: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x000004af
++# offset 0x000004b1: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x000004b1
+ 
+-# offset 0x000004b9: kitty_image_payload record, payload 26 bytes
+-09 00 1a 00 00 00 ef 34 d2 d9 00 00 05 00 00 00 # 0x000004b9
+-02 00 00 00 08 00 00 00 00 00 00 00 00 ff 00 ff # 0x000004c9
+-00 ff 00 ff # 0x000004d9
++# offset 0x000004bb: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x000004bb
+ 
+-# offset 0x000004dd: kitty_image_payload record, payload 26 bytes
+-09 00 1a 00 00 00 28 e2 14 5b 00 00 05 00 00 00 # 0x000004dd
+-01 00 00 00 08 00 00 00 00 00 00 00 ff 00 00 ff # 0x000004ed
+-ff 00 00 ff # 0x000004fd
++# offset 0x000004c5: kitty_image_payload record, payload 26 bytes
++09 00 1a 00 00 00 ef 34 d2 d9 00 00 05 00 00 00 # 0x000004c5
++02 00 00 00 08 00 00 00 00 00 00 00 00 ff 00 ff # 0x000004d5
++00 ff 00 ff # 0x000004e5
+ 
+-# offset 0x00000501: kitty_image_payload record, payload 26 bytes
+-09 00 1a 00 00 00 d8 a8 43 1e 00 00 05 00 00 00 # 0x00000501
+-03 00 00 00 08 00 00 00 00 00 00 00 00 00 ff ff # 0x00000511
+-00 00 00 00 # 0x00000521
++# offset 0x000004e9: kitty_image_payload record, payload 26 bytes
++09 00 1a 00 00 00 28 e2 14 5b 00 00 05 00 00 00 # 0x000004e9
++01 00 00 00 08 00 00 00 00 00 00 00 ff 00 00 ff # 0x000004f9
++ff 00 00 ff # 0x00000509
+ 
+-# offset 0x00000525: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x00000525
++# offset 0x0000050d: kitty_image_payload record, payload 26 bytes
++09 00 1a 00 00 00 d8 a8 43 1e 00 00 05 00 00 00 # 0x0000050d
++03 00 00 00 08 00 00 00 00 00 00 00 00 00 ff ff # 0x0000051d
++00 00 00 00 # 0x0000052d
+ 
+-# offset 0x00000535: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x00000535
++# offset 0x00000531: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x00000531
++
++# offset 0x00000541: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x00000541
+diff --git a/src/terminal/snapshot/testdata/kitty-loading-v1.hex b/src/terminal/snapshot/testdata/kitty-loading-v1.hex
+index 5ed754c..afc6b89 100644
+--- a/src/terminal/snapshot/testdata/kitty-loading-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-loading-v1.hex
+@@ -75,30 +75,33 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 # 0x00000404
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x0000040c: kitty_image_storage record, payload 133 bytes
+-08 00 85 00 00 00 46 1b 07 1e 00 00 ff ff ff 7f # 0x0000040c
+-00 00 00 00 00 00 00 00 00 00 00 00 01 06 00 00 # 0x0000041c
+-00 00 00 00 00 02 00 00 00 02 00 00 00 01 00 00 # 0x0000042c
+-02 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000043c
+-00 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000044c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000045c
+-00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 # 0x0000046c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000047c
+-00 00 00 00 00 06 00 00 00 07 07 07 ff 07 07 # 0x0000048c
++# offset 0x000003f0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 # 0x00000410
+ 
+-# offset 0x0000049b: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x0000049b
++# offset 0x00000418: kitty_image_storage record, payload 133 bytes
++08 00 85 00 00 00 46 1b 07 1e 00 00 ff ff ff 7f # 0x00000418
++00 00 00 00 00 00 00 00 00 00 00 00 01 06 00 00 # 0x00000428
++00 00 00 00 00 02 00 00 00 02 00 00 00 01 00 00 # 0x00000438
++02 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000448
++00 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000458
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000468
++00 00 00 00 00 00 01 00 00 00 01 00 00 00 00 00 # 0x00000478
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000488
++00 00 00 00 00 06 00 00 00 07 07 07 ff 07 07 # 0x00000498
+ 
+-# offset 0x000004a5: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x000004a5
++# offset 0x000004a7: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x000004a7
+ 
+-# offset 0x000004af: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004af
++# offset 0x000004b1: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x000004b1
+ 
+-# offset 0x000004bf: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x000004bf
++# offset 0x000004bb: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004bb
++
++# offset 0x000004cb: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x000004cb
+diff --git a/src/terminal/snapshot/testdata/kitty-placed-v1.hex b/src/terminal/snapshot/testdata/kitty-placed-v1.hex
+index 43b63f7..21b1b60 100644
+--- a/src/terminal/snapshot/testdata/kitty-placed-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-placed-v1.hex
+@@ -75,48 +75,51 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 # 0x00000404
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x0000040c: kitty_image_storage record, payload 98 bytes
+-08 00 62 00 00 00 0b 9b 92 0d 00 00 ff ff ff 7f # 0x0000040c
+-01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x0000041c
+-00 00 00 00 00 08 00 00 00 08 00 00 00 01 00 00 # 0x0000042c
+-01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x0000043c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000044c
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000045c
+-02 00 00 00 01 00 00 00 00 00 00 00 # 0x0000046c
++# offset 0x000003f0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 # 0x00000410
+ 
+-# offset 0x00000478: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x00000478
++# offset 0x00000418: kitty_image_storage record, payload 98 bytes
++08 00 62 00 00 00 0b 9b 92 0d 00 00 ff ff ff 7f # 0x00000418
++01 00 00 00 01 00 00 00 01 00 00 00 00 01 00 00 # 0x00000428
++00 00 00 00 00 08 00 00 00 08 00 00 00 01 00 00 # 0x00000438
++01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 # 0x00000448
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000458
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000468
++02 00 00 00 01 00 00 00 00 00 00 00 # 0x00000478
+ 
+-# offset 0x00000482: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x00000482
++# offset 0x00000484: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x00000484
+ 
+-# offset 0x0000048c: kitty_image_payload record, payload 274 bytes
+-09 00 12 01 00 00 0c 2f 62 7e 00 00 01 00 00 00 # 0x0000048c
+-01 00 00 00 00 01 00 00 00 00 00 00 ff 00 00 ff # 0x0000049c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004ac
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004bc
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004cc
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004dc
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004ec
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004fc
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000050c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000051c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000052c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000053c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000054c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000055c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000056c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000057c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000058c
+-ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x0000059c
++# offset 0x0000048e: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x0000048e
+ 
+-# offset 0x000005a8: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000005a8
++# offset 0x00000498: kitty_image_payload record, payload 274 bytes
++09 00 12 01 00 00 0c 2f 62 7e 00 00 01 00 00 00 # 0x00000498
++01 00 00 00 00 01 00 00 00 00 00 00 ff 00 00 ff # 0x000004a8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004b8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004c8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004d8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004e8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000004f8
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000508
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000518
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000528
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000538
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000548
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000558
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000568
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000578
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000588
++ff 00 00 ff ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x00000598
++ff 00 00 ff ff 00 00 ff ff 00 00 ff # 0x000005a8
+ 
+-# offset 0x000005b8: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x000005b8
++# offset 0x000005b4: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000005b4
++
++# offset 0x000005c4: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x000005c4
+diff --git a/src/terminal/snapshot/testdata/kitty-relative-v1.hex b/src/terminal/snapshot/testdata/kitty-relative-v1.hex
+index 192b38f..dd6e16e 100644
+--- a/src/terminal/snapshot/testdata/kitty-relative-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-relative-v1.hex
+@@ -75,46 +75,49 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 33 bytes
+-03 00 21 00 00 00 83 a8 f0 7e 04 00 03 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 00 00 00 # 0x00000404
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x0000040f: kitty_image_storage record, payload 251 bytes
+-08 00 fb 00 00 00 f2 80 83 1c 00 00 ff ff ff 7f # 0x0000040f
+-01 00 00 00 02 00 00 00 03 00 00 00 00 01 00 00 # 0x0000041f
+-00 00 00 00 00 01 00 00 00 01 00 00 00 01 00 04 # 0x0000042f
+-00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 # 0x0000043f
+-01 00 00 00 01 00 00 00 01 00 04 00 00 00 00 00 # 0x0000044f
+-00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000045f
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000046f
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000047f
+-00 00 00 00 00 00 00 02 00 00 00 01 05 00 00 00 # 0x0000048f
+-02 01 00 00 00 00 00 00 00 00 01 00 00 00 01 00 # 0x0000049f
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004af
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004bf
+-00 00 00 00 00 00 01 00 00 00 01 06 00 00 00 02 # 0x000004cf
+-02 00 00 00 01 05 00 00 00 ff ff ff ff 01 00 00 # 0x000004df
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004ef
+-00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004ff
+-00 00 00 00 00 # 0x0000050f
++# offset 0x000003f0: page record, payload 33 bytes
++03 00 21 00 00 00 83 a8 f0 7e 04 00 03 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 00 00 00 # 0x00000410
+ 
+-# offset 0x00000514: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x00000514
++# offset 0x0000041b: kitty_image_storage record, payload 251 bytes
++08 00 fb 00 00 00 f2 80 83 1c 00 00 ff ff ff 7f # 0x0000041b
++01 00 00 00 02 00 00 00 03 00 00 00 00 01 00 00 # 0x0000042b
++00 00 00 00 00 01 00 00 00 01 00 00 00 01 00 04 # 0x0000043b
++00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 # 0x0000044b
++01 00 00 00 01 00 00 00 01 00 04 00 00 00 00 00 # 0x0000045b
++00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000046b
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000047b
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000048b
++00 00 00 00 00 00 00 02 00 00 00 01 05 00 00 00 # 0x0000049b
++02 01 00 00 00 00 00 00 00 00 01 00 00 00 01 00 # 0x000004ab
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004bb
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004cb
++00 00 00 00 00 00 01 00 00 00 01 06 00 00 00 02 # 0x000004db
++02 00 00 00 01 05 00 00 00 ff ff ff ff 01 00 00 # 0x000004eb
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000004fb
++00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000050b
++00 00 00 00 00 # 0x0000051b
+ 
+-# offset 0x0000051e: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x0000051e
++# offset 0x00000520: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x00000520
+ 
+-# offset 0x00000528: kitty_image_payload record, payload 22 bytes
+-09 00 16 00 00 00 48 60 25 0a 00 00 01 00 00 00 # 0x00000528
+-01 00 00 00 04 00 00 00 00 00 00 00 01 02 03 04 # 0x00000538
++# offset 0x0000052a: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x0000052a
+ 
+-# offset 0x00000548: kitty_image_payload record, payload 22 bytes
+-09 00 16 00 00 00 8f 78 e1 53 00 00 02 00 00 00 # 0x00000548
+-01 00 00 00 04 00 00 00 00 00 00 00 01 02 03 04 # 0x00000558
++# offset 0x00000534: kitty_image_payload record, payload 22 bytes
++09 00 16 00 00 00 48 60 25 0a 00 00 01 00 00 00 # 0x00000534
++01 00 00 00 04 00 00 00 00 00 00 00 01 02 03 04 # 0x00000544
+ 
+-# offset 0x00000568: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x00000568
++# offset 0x00000554: kitty_image_payload record, payload 22 bytes
++09 00 16 00 00 00 8f 78 e1 53 00 00 02 00 00 00 # 0x00000554
++01 00 00 00 04 00 00 00 00 00 00 00 01 02 03 04 # 0x00000564
+ 
+-# offset 0x00000578: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x00000578
++# offset 0x00000574: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x00000574
++
++# offset 0x00000584: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x00000584
+diff --git a/src/terminal/snapshot/testdata/kitty-source-rect-v1.hex b/src/terminal/snapshot/testdata/kitty-source-rect-v1.hex
+index fcb5efb..4700768 100644
+--- a/src/terminal/snapshot/testdata/kitty-source-rect-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-source-rect-v1.hex
+@@ -75,36 +75,39 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 30 bytes
+-03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x000003f4
+-00 00 00 00 00 00 00 00 # 0x00000404
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x0000040c: kitty_image_storage record, payload 98 bytes
+-08 00 62 00 00 00 a9 4d 79 d1 00 00 ff ff ff 7f # 0x0000040c
+-00 00 00 00 01 00 00 00 01 00 00 00 00 02 00 00 # 0x0000041c
+-00 00 00 00 00 04 00 00 00 04 00 00 00 01 00 40 # 0x0000042c
+-00 00 00 00 00 00 00 00 02 00 00 00 01 07 00 00 # 0x0000043c
+-00 00 00 00 00 00 00 00 03 00 00 00 04 00 00 00 # 0x0000044c
+-01 00 00 00 01 00 00 00 02 00 00 00 02 00 00 00 # 0x0000045c
+-00 00 00 00 00 00 00 00 fb ff ff ff # 0x0000046c
++# offset 0x000003f0: page record, payload 30 bytes
++03 00 1e 00 00 00 ff 98 bc 3e 04 00 02 00 00 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 00 00 # 0x00000400
++00 00 00 00 00 00 00 00 # 0x00000410
+ 
+-# offset 0x00000478: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x00000478
++# offset 0x00000418: kitty_image_storage record, payload 98 bytes
++08 00 62 00 00 00 a9 4d 79 d1 00 00 ff ff ff 7f # 0x00000418
++00 00 00 00 01 00 00 00 01 00 00 00 00 02 00 00 # 0x00000428
++00 00 00 00 00 04 00 00 00 04 00 00 00 01 00 40 # 0x00000438
++00 00 00 00 00 00 00 00 02 00 00 00 01 07 00 00 # 0x00000448
++00 00 00 00 00 00 00 00 03 00 00 00 04 00 00 00 # 0x00000458
++01 00 00 00 01 00 00 00 02 00 00 00 02 00 00 00 # 0x00000468
++00 00 00 00 00 00 00 00 fb ff ff ff # 0x00000478
+ 
+-# offset 0x00000482: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x00000482
++# offset 0x00000484: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x00000484
+ 
+-# offset 0x0000048c: kitty_image_payload record, payload 82 bytes
+-09 00 52 00 00 00 41 64 4a 93 00 00 02 00 00 00 # 0x0000048c
+-01 00 00 00 40 00 00 00 00 00 00 00 00 ff 00 ff # 0x0000049c
+-00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004ac
+-00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004bc
+-00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004cc
+-00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004dc
++# offset 0x0000048e: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x0000048e
+ 
+-# offset 0x000004e8: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004e8
++# offset 0x00000498: kitty_image_payload record, payload 82 bytes
++09 00 52 00 00 00 41 64 4a 93 00 00 02 00 00 00 # 0x00000498
++01 00 00 00 40 00 00 00 00 00 00 00 00 ff 00 ff # 0x000004a8
++00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004b8
++00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004c8
++00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004d8
++00 ff 00 ff 00 ff 00 ff 00 ff 00 ff # 0x000004e8
+ 
+-# offset 0x000004f8: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x000004f8
++# offset 0x000004f4: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004f4
++
++# offset 0x00000504: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x00000504
+diff --git a/src/terminal/snapshot/testdata/kitty-virtual-v1.hex b/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
+index 0cd2ad3..619fc82 100644
+--- a/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
++++ b/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
+@@ -75,36 +75,39 @@ ee ee 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000037a
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003c4
+ 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x000003d4
+ 
+-# offset 0x000003e4: page record, payload 84 bytes
+-03 00 54 00 00 00 6d 4b 74 58 04 00 02 00 01 00 # 0x000003e4
+-00 00 80 00 c0 00 00 02 00 00 00 08 00 00 01 00 # 0x000003f4
+-01 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000404
+-20 02 00 b9 bb 43 04 b9 bb 43 04 00 00 00 02 00 # 0x00000414
+-00 00 00 00 00 00 02 00 05 03 00 00 05 03 00 00 # 0x00000424
+-00 00 01 00 02 00 05 03 00 00 0d 03 00 00 # 0x00000434
++# offset 0x000003e4: page_row_capacity record, payload 2 bytes
++0b 00 02 00 00 00 79 32 40 bd 88 25 # 0x000003e4
+ 
+-# offset 0x00000442: kitty_image_storage record, payload 92 bytes
+-08 00 5c 00 00 00 b4 5f 2d f9 00 00 ff ff ff 7f # 0x00000442
+-01 00 00 00 01 00 00 00 01 00 00 00 00 03 00 00 # 0x00000452
+-00 00 00 00 00 02 00 00 00 02 00 00 00 01 00 10 # 0x00000462
+-00 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 # 0x00000472
+-00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000482
+-00 00 00 00 00 00 00 00 00 00 02 00 00 00 01 00 # 0x00000492
+-00 00 00 00 00 00 # 0x000004a2
++# offset 0x000003f0: page record, payload 84 bytes
++03 00 54 00 00 00 6d 4b 74 58 04 00 02 00 01 00 # 0x000003f0
++00 00 80 00 c0 00 00 02 00 00 00 08 00 00 01 00 # 0x00000400
++01 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x00000410
++20 02 00 b9 bb 43 04 b9 bb 43 04 00 00 00 02 00 # 0x00000420
++00 00 00 00 00 00 02 00 05 03 00 00 05 03 00 00 # 0x00000430
++00 00 01 00 02 00 05 03 00 00 0d 03 00 00 # 0x00000440
+ 
+-# offset 0x000004a8: continuation record, payload 0 bytes
+-07 00 00 00 00 00 27 80 63 d1 # 0x000004a8
++# offset 0x0000044e: kitty_image_storage record, payload 92 bytes
++08 00 5c 00 00 00 b4 5f 2d f9 00 00 ff ff ff 7f # 0x0000044e
++01 00 00 00 01 00 00 00 01 00 00 00 00 03 00 00 # 0x0000045e
++00 00 00 00 00 02 00 00 00 02 00 00 00 01 00 10 # 0x0000046e
++00 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 # 0x0000047e
++00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 # 0x0000048e
++00 00 00 00 00 00 00 00 00 00 02 00 00 00 01 00 # 0x0000049e
++00 00 00 00 00 00 # 0x000004ae
+ 
+-# offset 0x000004b2: ready record, payload 0 bytes
+-05 00 00 00 00 00 e4 20 ef 0a # 0x000004b2
++# offset 0x000004b4: continuation record, payload 0 bytes
++07 00 00 00 00 00 27 80 63 d1 # 0x000004b4
+ 
+-# offset 0x000004bc: kitty_image_payload record, payload 34 bytes
+-09 00 22 00 00 00 b3 85 6d 8c 00 00 03 00 00 00 # 0x000004bc
+-01 00 00 00 10 00 00 00 00 00 00 00 00 00 ff ff # 0x000004cc
+-00 00 ff ff 00 00 ff ff 00 00 ff ff # 0x000004dc
++# offset 0x000004be: ready record, payload 0 bytes
++05 00 00 00 00 00 e4 20 ef 0a # 0x000004be
+ 
+-# offset 0x000004e8: history record, payload 6 bytes
+-04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004e8
++# offset 0x000004c8: kitty_image_payload record, payload 34 bytes
++09 00 22 00 00 00 b3 85 6d 8c 00 00 03 00 00 00 # 0x000004c8
++01 00 00 00 10 00 00 00 00 00 00 00 00 00 ff ff # 0x000004d8
++00 00 ff ff 00 00 ff ff 00 00 ff ff # 0x000004e8
+ 
+-# offset 0x000004f8: finish record, payload 0 bytes
+-06 00 00 00 00 00 3e eb 53 3e # 0x000004f8
++# offset 0x000004f4: history record, payload 6 bytes
++04 00 06 00 00 00 a1 11 8a 5e 00 00 00 00 00 00 # 0x000004f4
++
++# offset 0x00000504: finish record, payload 0 bytes
++06 00 00 00 00 00 3e eb 53 3e # 0x00000504
