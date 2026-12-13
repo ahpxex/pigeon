@@ -148,6 +148,16 @@ try {
   result = await phone.ask("stranger");
   check("an unknown key gets no answer", result.ok === false && /not authorized/.test(result.error), JSON.stringify(result));
 
+  // The kernel version carries a fingerprint of our patches: a phone whose
+  // VT core is the same tag without them reads snapshots differently.
+  const macKernel: string = (await driver("GET", "/mobile/state")).ghostty;
+  check("the kernel version names the patch set", /^\d+\.\d+\.\d+\+pigeon\.[0-9a-f]{12}$/.test(macKernel), macKernel);
+  const bareTag = macKernel.split("+")[0];
+  result = await phone.ask(`otherkernel ${bareTag}`);
+  check("a phone with another kernel build is refused",
+    result.ok === false && result.error.includes(`Ghostty ${bareTag} and the Mac with Ghostty ${macKernel}`),
+    JSON.stringify(result));
+
   // MARK: Tab list
   let tabs: any[] = [];
   check("the tab list arrives", await until(async () => {

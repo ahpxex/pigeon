@@ -27,9 +27,12 @@ if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
   exit 1
 fi
 
+KERNEL_VERSION=$(ghostty_kernel_version "$ROOT")
+
 cd "$ROOT/vendor/ghostty"
 "$ZIG" build \
   -Doptimize=ReleaseFast \
+  -Dlib-version-string="$KERNEL_VERSION" \
   -Demit-lib-vt \
   -Demit-xcframework=true \
   --prefix "$ROOT/vendor/ghostty-vt-out"

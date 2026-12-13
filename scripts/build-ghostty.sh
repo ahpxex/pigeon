@@ -31,9 +31,12 @@ if ! metal_toolchain_ok; then
   exit 1
 fi
 
+KERNEL_VERSION=$(ghostty_kernel_version "$ROOT")
+
 cd "$ROOT/vendor/ghostty"
 "$ZIG" build \
   -Doptimize=ReleaseFast \
+  -Dversion-string="$KERNEL_VERSION" \
   -Demit-themes=false \
   -Demit-macos-app=false \
   -Dxcframework-target=native

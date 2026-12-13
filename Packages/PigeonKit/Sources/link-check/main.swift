@@ -15,6 +15,8 @@ import PigeonReplica
 //   connect [resume]             reconnect with the paired keys; "resume"
 //                                asks to continue every attached stream
 //   stranger                     connect with a key the Mac never saw
+//   otherkernel <version>        connect with the paired keys, claiming a
+//                                different VT core (an unpatched build)
 //   badsecret <url> [host:port]  pair with the right key but a wrong secret
 //   attach <stream> <tab>        mirror a tab
 //   detach <stream>
@@ -75,17 +77,18 @@ final class Phone: @unchecked Sendable {
     }
 
     var hello: Link.Hello {
-        Link.Hello(app: "link-check", device: "link-check", ghostty: ghosttyVersion, snapshotFormat: 1)
+        // Its own VT core's version, as a real phone reports it.
+        Link.Hello(app: "link-check", device: "link-check", ghostty: ReplicaTerminal.kernelVersion, snapshotFormat: 1)
     }
-
-    var ghosttyVersion = ""
 
     // MARK: Connecting
 
     func open(_ endpoint: NWEndpoint, macKey: Curve25519.KeyAgreement.PublicKey,
-              key: Curve25519.KeyAgreement.PrivateKey, secret: Data?, resume: Bool) async throws -> Link.Welcome {
+              key: Curve25519.KeyAgreement.PrivateKey, secret: Data?, resume: Bool,
+              ghostty: String? = nil) async throws -> Link.Welcome {
         let transport = try await FramedTCPTransport.connect(to: endpoint, timeout: 5)
         var hello = self.hello
+        if let ghostty { hello.ghostty = ghostty }
         if resume {
             hello.resume = locked {
                 streams.map { Link.Hello.Resume(stream: $0.key, tab: $0.value.tab, lastSeq: $0.value.lastSeq) }
@@ -230,7 +233,6 @@ func waitQuiet(_ phone: Phone, stream id: UInt32, quiet: TimeInterval = 0.4) asy
 }
 
 let phone = Phone()
-phone.ghosttyVersion = (try? driver.request("GET", "/mobile/state")["ghostty"] as? String) ?? "unknown"
 
 let lines = AsyncStream<String> { continuation in
     Thread {
@@ -259,6 +261,14 @@ for await line in lines {
             wrong[0] ^= 1
             _ = try await phone.open(target, macKey: macKey, key: Curve25519.KeyAgreement.PrivateKey(),
                                      secret: wrong, resume: false)
+            emit(["ok": true])
+
+        case "otherkernel":
+            guard words.count == 2 else { throw DriverError("otherkernel <version>") }
+            guard let (macKey, host) = phone.locked({ phone.macKey.flatMap { key in phone.host.map { (key, $0) } } })
+            else { throw DriverError("pair first") }
+            _ = try await phone.open(host, macKey: macKey, key: phone.phoneKey, secret: nil, resume: false,
+                                     ghostty: String(words[1]))
             emit(["ok": true])
 
         case "connect", "stranger":

@@ -22,6 +22,19 @@ public final class ReplicaTerminal {
 
     let handle: GhosttyTerminal
 
+    /// This VT core's version, as `Link.Hello.ghostty`: the Ghostty tag
+    /// plus a fingerprint of Pigeon's kernel patches
+    /// (`ghostty_kernel_version` in scripts/toolchain.env), the same string
+    /// the Mac's kernel reports. The Mac refuses a phone whose core
+    /// differs, since the two would read snapshots differently.
+    public static let kernelVersion: String = {
+        var version = GhosttyString()
+        guard ghostty_build_info(GHOSTTY_BUILD_INFO_VERSION_STRING, &version) == GHOSTTY_SUCCESS,
+              let pointer = version.ptr
+        else { return "unknown" }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: version.len), as: UTF8.self)
+    }()
+
     /// Restore a complete snapshot (Ghostty snapshot format, as the Mac's
     /// `snapshot` frame carries it).
     public init(snapshot: Data) throws {
