@@ -182,6 +182,24 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         refresh = true
     }
 
+    /// The scrollback row at the top of the visible area, and whether the
+    /// view follows new output.
+    var scrollPosition: (topRow: Int, following: Bool) {
+        (metrics.height > 0 ? Int((contentOffset.y / metrics.height).rounded()) : 0, follow)
+    }
+
+    /// Scrolls so scrollback row `row` is at the top, as a drag would.
+    func scroll(toTopRow row: Int) {
+        guard metrics.height > 0 else { return }
+        let y = max(0, min(CGFloat(row) * metrics.height, maxOffsetY))
+        setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
+    }
+
+    /// Back to the live screen, as a drag to the end would.
+    func scrollToLive() {
+        setContentOffset(CGPoint(x: contentOffset.x, y: maxOffsetY), animated: false)
+    }
+
     @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
         switch pinch.state {
         case .began:
@@ -208,7 +226,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         }
     }
 
-    @objc private func tapped() {
+    @objc func tapped() {
         if isFirstResponder { resignFirstResponder() } else { becomeFirstResponder() }
     }
 
@@ -216,6 +234,12 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
 
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { keyboardBar }
+
+    /// The keyboard bar's latched modifiers, and tapping its buttons
+    /// (`KeyboardBar.press`), for automation.
+    var latchedModifiers: Link.Key.Mods { keyboardBar.latched }
+    @discardableResult
+    func pressBarButton(_ id: String) -> Bool { keyboardBar.press(id) }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()

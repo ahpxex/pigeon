@@ -37,31 +37,49 @@ final class KeyboardBar: UIInputView {
             stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, constant: -12),
         ])
 
-        func add(_ button: UIButton, _ action: @escaping () -> Void) {
+        func add(_ id: String, _ button: UIButton, _ action: @escaping () -> Void) {
+            button.accessibilityIdentifier = "bar-\(id)"
             button.addAction(UIAction { _ in
                 UIDevice.current.playInputClick()
                 action()
             }, for: .touchUpInside)
             stack.addArrangedSubview(button)
         }
-        add(Self.button("esc")) { [weak self] in self?.key("escape") }
-        add(Self.button("tab")) { [weak self] in self?.key("tab") }
-        add(ctrlButton) { [weak self] in self?.ctrl.toggle() }
-        add(altButton) { [weak self] in self?.alt.toggle() }
-        add(Self.button(symbol: "arrow.left")) { [weak self] in self?.key("left") }
-        add(Self.button(symbol: "arrow.down")) { [weak self] in self?.key("down") }
-        add(Self.button(symbol: "arrow.up")) { [weak self] in self?.key("up") }
-        add(Self.button(symbol: "arrow.right")) { [weak self] in self?.key("right") }
+        add("esc", Self.button("esc")) { [weak self] in self?.key("escape") }
+        add("tab", Self.button("tab")) { [weak self] in self?.key("tab") }
+        add("ctrl", ctrlButton) { [weak self] in self?.ctrl.toggle() }
+        add("alt", altButton) { [weak self] in self?.alt.toggle() }
+        add("left", Self.button(symbol: "arrow.left")) { [weak self] in self?.key("left") }
+        add("down", Self.button(symbol: "arrow.down")) { [weak self] in self?.key("down") }
+        add("up", Self.button(symbol: "arrow.up")) { [weak self] in self?.key("up") }
+        add("right", Self.button(symbol: "arrow.right")) { [weak self] in self?.key("right") }
         for symbol in ["|", "~", "-", "/", "`", "$"] {
-            add(Self.button(symbol)) { [weak self] in self?.type(symbol) }
+            add(symbol, Self.button(symbol)) { [weak self] in self?.type(symbol) }
         }
-        add(Self.button(symbol: "doc.on.clipboard")) { [weak self] in self?.view?.paste() }
-        add(Self.button(symbol: "keyboard.chevron.compact.down")) { [weak self] in
+        add("paste", Self.button(symbol: "doc.on.clipboard")) { [weak self] in self?.view?.paste() }
+        add("hide", Self.button(symbol: "keyboard.chevron.compact.down")) { [weak self] in
             _ = self?.view?.resignFirstResponder()
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Control/Option latched for the next key (shown, not consumed).
+    var latched: Link.Key.Mods {
+        var mods: Link.Key.Mods = []
+        if ctrl { mods.insert(.ctrl) }
+        if alt { mods.insert(.alt) }
+        return mods
+    }
+
+    /// Taps a button as a finger would: `bar-<id>` (esc, tab, ctrl, alt,
+    /// left, down, up, right, the symbols, paste, hide). For automation.
+    @discardableResult
+    func press(_ id: String) -> Bool {
+        guard let button = findButton("bar-\(id)") else { return false }
+        button.sendActions(for: .touchUpInside)
+        return true
+    }
 
     /// Control/Option latched for the next key, released by using them.
     func takeLatchedModifiers() -> Link.Key.Mods {
@@ -107,4 +125,14 @@ final class KeyboardBar: UIInputView {
 
 extension KeyboardBar: UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
+}
+
+private extension UIView {
+    func findButton(_ identifier: String) -> UIButton? {
+        if let button = self as? UIButton, button.accessibilityIdentifier == identifier { return button }
+        for subview in subviews {
+            if let found = subview.findButton(identifier) { return found }
+        }
+        return nil
+    }
 }

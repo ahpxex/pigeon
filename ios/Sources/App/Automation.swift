@@ -1,6 +1,7 @@
 import Foundation
 import PigeonLink
 import PigeonReplica
+import UIKit
 
 /// A command channel for driving the app on the simulator from a script
 /// (scripts/ios-e2e.ts), without touching the screen:
@@ -29,6 +30,12 @@ import PigeonReplica
 ///                                 1 shift, 2 ctrl, 4 alt)
 ///   paste  {text}                 paste
 ///   forget {mac}                  unpair a Mac on the phone's side
+///   open-link {link}              a link from outside the app: asks first
+///   confirm-pairing / cancel-pairing   answer that
+///   tap                           tap the terminal (focus or unfocus)
+///   bar    {button}               tap a keyboard bar button (esc, ctrl, …)
+///   scroll {row?}                 put scrollback row `row` at the top, or
+///                                 back to the live screen without one
 ///   state                         just rewrite the state file
 @MainActor
 enum Automation {
@@ -44,6 +51,8 @@ enum Automation {
     private static weak var terminal: TerminalView?
     private static var state: [String: Any] = [:]
     private static var commandsRun = 0
+    /// Where the keyboard (with its bar) starts, in window points; nil while hidden.
+    private static var keyboardTop: CGFloat?
 
     private static var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -60,6 +69,16 @@ enum Automation {
             CFNotificationCenterGetDarwinNotifyCenter(), nil,
             { _, _, _, _, _ in Task { @MainActor in Automation.drainInbox() } },
             notification as CFString, nil, .deliverImmediately)
+        NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: .main
+        ) { note in
+            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            MainActor.assumeIsolated {
+                let height = UIScreen.main.bounds.height
+                keyboardTop = end.flatMap { $0.minY < height ? $0.minY : nil }
+                writeState()
+            }
+        }
         drainInbox()
     }
 
@@ -87,6 +106,13 @@ enum Automation {
         switch string("command") {
         case "pair":
             Task { await model.pair(link: string("link")); writeState() }
+        case "open-link":
+            model.offer(link: string("link"))
+        case "confirm-pairing":
+            Task { await model.confirmPairing(); writeState() }
+        case "cancel-pairing":
+            model.showPairing = false
+            if case .confirm = model.pairing { model.pairing = .idle }
         case "open":
             guard let session = (command["mac"] as? String).flatMap(model.session) ?? model.sessions.first
             else { break }
@@ -102,6 +128,12 @@ enum Automation {
             terminal?.sendKey(string("name"), mods: mods)
         case "paste":
             if let terminal { terminal.session.send(.paste(tab: terminal.tabID, text: string("text"))) }
+        case "tap":
+            terminal?.tapped()
+        case "bar":
+            terminal?.pressBarButton(string("button"))
+        case "scroll":
+            if let row = command["row"] as? NSNumber { terminal?.scroll(toTopRow: row.intValue) } else { terminal?.scrollToLive() }
         case "forget":
             if let session = model.session(string("mac")) { model.forget(session) }
         default:
@@ -117,7 +149,7 @@ enum Automation {
             "mac": view.session.id, "tab": view.tabID, "text": frame.plainText,
             "cols": frame.cols, "rows": frame.rows.count - frame.rowsAbove,
             "scrollTotal": frame.scrollbar.total, "atBottom": frame.scrollbar.atBottom,
-            "firstResponder": view.isFirstResponder,
+            "offset": frame.scrollbar.offset,
         ]
         if let cursor = frame.cursor { screen["cursor"] = [cursor.x, cursor.y - frame.rowsAbove] }
         state["screen"] = screen
@@ -127,7 +159,22 @@ enum Automation {
     static func writeState() {
         guard enabled, let model else { return }
         state["commandsRun"] = commandsRun
-        state["pairing"] = "\(model.pairing)"
+        switch model.pairing {
+        case .confirm(let code): state["pairing"] = "confirm(\(code.name), \(code.fingerprint))"
+        default: state["pairing"] = "\(model.pairing)"
+        }
+        if let terminal, terminal.window != nil {
+            let position = terminal.scrollPosition
+            let frame = terminal.convert(terminal.bounds, to: nil)
+            state["terminal"] = [
+                "tab": terminal.tabID, "firstResponder": terminal.isFirstResponder,
+                "latched": Int(terminal.latchedModifiers.rawValue),
+                "topRow": position.topRow, "following": position.following,
+                "bottom": Double(frame.maxY), "keyboardTop": keyboardTop.map(Double.init) as Any,
+            ]
+        } else {
+            state["terminal"] = nil
+        }
         state["path"] = model.path.map { "\($0)" }
         state["macs"] = model.sessions.map { session -> [String: Any] in
             ["id": session.id, "name": session.mac.name, "status": "\(session.status)",
