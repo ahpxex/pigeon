@@ -34,6 +34,9 @@ import UIKit
 ///   confirm-pairing / cancel-pairing   answer that
 ///   tap                           tap the terminal (focus or unfocus)
 ///   bar    {button}               tap a keyboard bar button (esc, ctrl, …)
+///   zoom   {level, x?, y?}        zoom as a pinch at (x, y), fractions of the
+///                                 visible area (default 0, 1: bottom left)
+///   pan    {x}                    scroll sideways to content x (points)
 ///   scroll {row?}                 put scrollback row `row` at the top, or
 ///                                 back to the live screen without one
 ///   state                         just rewrite the state file
@@ -51,6 +54,7 @@ enum Automation {
     private static weak var terminal: TerminalView?
     private static var state: [String: Any] = [:]
     private static var commandsRun = 0
+    private static var lastCols = 0
     /// Where the keyboard (with its bar) starts, in window points; nil while hidden.
     private static var keyboardTop: CGFloat?
 
@@ -134,6 +138,25 @@ enum Automation {
             terminal?.pressBarButton(string("button"))
         case "scroll":
             if let row = command["row"] as? NSNumber { terminal?.scroll(toTopRow: row.intValue) } else { terminal?.scrollToLive() }
+        case "zoom":
+            // As a pinch would: the content under the point (fractions of
+            // the visible area, default bottom left, where the prompt is)
+            // stays under it.
+            guard let terminal, let level = command["level"] as? NSNumber else { break }
+            let visible = terminal.zoomState.visible
+            let fx = (command["x"] as? NSNumber)?.doubleValue ?? 0
+            let fy = (command["y"] as? NSNumber)?.doubleValue ?? 1
+            let point = CGPoint(x: visible.width * fx, y: visible.height * fy)
+            let size = terminal.contentSize
+            let anchor = CGPoint(x: (visible.minX + point.x) / max(size.width, 1),
+                                 y: (visible.minY + point.y) / max(size.height, 1))
+            terminal.zoom(to: CGFloat(level.doubleValue), keeping: anchor, at: point)
+        case "pan":
+            // A horizontal drag to content x (points).
+            guard let terminal, let x = command["x"] as? NSNumber else { break }
+            let maxX = max(0, terminal.contentSize.width - terminal.bounds.width)
+            terminal.setContentOffset(CGPoint(x: min(max(0, CGFloat(x.doubleValue)), maxX),
+                                              y: terminal.contentOffset.y), animated: false)
         case "forget":
             if let session = model.session(string("mac")) { model.forget(session) }
         default:
@@ -153,6 +176,7 @@ enum Automation {
         ]
         if let cursor = frame.cursor { screen["cursor"] = [cursor.x, cursor.y - frame.rowsAbove] }
         state["screen"] = screen
+        lastCols = frame.cols
         writeState()
     }
 
@@ -170,6 +194,10 @@ enum Automation {
                 "tab": terminal.tabID, "firstResponder": terminal.isFirstResponder,
                 "latched": Int(terminal.latchedModifiers.rawValue),
                 "topRow": position.topRow, "following": position.following,
+                "zoom": Double(terminal.zoomState.level), "fontSize": Double(terminal.zoomState.fontSize),
+                "contentWidth": Double(terminal.zoomState.contentWidth),
+                "visibleX": Double(terminal.zoomState.visible.minX), "visibleWidth": Double(terminal.zoomState.visible.width),
+                "cellWidth": Double(terminal.zoomState.contentWidth) / Double(max(1, lastCols)),
                 "bottom": Double(frame.maxY), "keyboardTop": keyboardTop.map(Double.init) as Any,
             ]
         } else {

@@ -121,6 +121,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         screen = frame
         if reshaped || metrics.size == 0 { fitFont() }
         layoutGrid()
+        revealCursorColumn()
         canvas.show(frame, metrics: metrics)
     }
 
@@ -207,22 +208,62 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
             pinchStart = (zoom, point, CGPoint(x: point.x / max(contentSize.width, 1),
                                                y: point.y / max(contentSize.height, 1)))
         case .changed:
-            guard let start = pinchStart, screen.cols > 0 else { return }
-            let fit = bounds.width / (CGFloat(screen.cols) * CellMetrics.widthPerPoint)
-            zoom = max(1, min(start.zoom * pinch.scale, Self.maxFontSize / max(fit, 1)))
-            fitFont()
-            layoutGrid()
+            guard let start = pinchStart else { return }
             // Keep the content under the fingers where it was.
             let finger = pinch.location(in: self)
-            let anchored = CGPoint(x: start.anchor.x * contentSize.width, y: start.anchor.y * contentSize.height)
-            let offset = CGPoint(x: anchored.x - (finger.x - contentOffset.x),
-                                 y: anchored.y - (finger.y - contentOffset.y))
-            contentOffset = CGPoint(x: max(0, min(offset.x, contentSize.width - bounds.width)),
-                                    y: max(0, min(offset.y, maxOffsetY)))
-            canvas.show(screen, metrics: metrics)
-            refresh = true
+            zoom(to: start.zoom * pinch.scale, keeping: start.anchor,
+                 at: CGPoint(x: finger.x - contentOffset.x, y: finger.y - contentOffset.y))
         default:
             pinchStart = nil
+        }
+    }
+
+    /// Zooms to `level` (1 = the grid fits the width), with the content
+    /// point at `anchor` (fractions of the content size) placed at `point`
+    /// on screen. The pinch gesture and automation both come here.
+    func zoom(to level: CGFloat, keeping anchor: CGPoint, at point: CGPoint) {
+        guard screen.cols > 0, bounds.width > 0 else { return }
+        let fit = bounds.width / (CGFloat(screen.cols) * CellMetrics.widthPerPoint)
+        zoom = max(1, min(level, Self.maxFontSize / max(fit, 1)))
+        fitFont()
+        layoutGrid()
+        let anchored = CGPoint(x: anchor.x * contentSize.width, y: anchor.y * contentSize.height)
+        contentOffset = CGPoint(x: max(0, min(anchored.x - point.x, maxOffsetX)),
+                                y: max(0, min(anchored.y - point.y, maxOffsetY)))
+        canvas.show(screen, metrics: metrics)
+        refresh = true
+    }
+
+    /// The zoom level, and the visible part of the content (for automation).
+    var zoomState: (level: CGFloat, fontSize: CGFloat, contentWidth: CGFloat, visible: CGRect) {
+        (zoom, metrics.size, contentSize.width, CGRect(origin: contentOffset, size: bounds.size))
+    }
+
+    private var maxOffsetX: CGFloat { max(0, contentSize.width - bounds.width) }
+
+    /// For a while after input, frames bring the cursor's column into view
+    /// when zoomed in: typing shows where it goes. A while, not one frame:
+    /// the echo that moves the cursor arrives a round trip later, after
+    /// frames that still show it where it was. Dragging cancels it.
+    private var revealUntil: CFTimeInterval = 0
+    static let revealWindow: CFTimeInterval = 2
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        revealUntil = 0
+    }
+
+    private func revealCursorColumn() {
+        guard CACurrentMediaTime() < revealUntil, let cursor = screen.cursor, maxOffsetX > 0 else { return }
+        let left = CGFloat(cursor.x) * metrics.width
+        let margin = metrics.width * 4
+        var x = contentOffset.x
+        if left < x + margin { x = left - margin }
+        if left + metrics.width > x + bounds.width - margin { x = left + metrics.width - bounds.width + margin }
+        x = max(0, min(x, maxOffsetX))
+        if x != contentOffset.x {
+            settingOffset = true
+            contentOffset.x = x
+            settingOffset = false
         }
     }
 
@@ -303,6 +344,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
 
     /// Typing shows what it does: back to the live screen.
     private func jumpToBottom() {
+        revealUntil = CACurrentMediaTime() + Self.revealWindow
         guard !follow else { return }
         follow = true
         refresh = true
