@@ -2,11 +2,20 @@
 // The iPhone app (ios/) end to end on the simulator, against the dev
 // instance over the real link:
 //
-// - pairing from a code (the same flow a scanned QR starts);
+// - pairing: a link from outside the app only asks (name, fingerprint)
+//   and pairs nothing until confirmed; cancelling declines; a confirmed
+//   link pairs;
 // - the Mac's tab list arrives;
 // - what the app draws for a tab equals the Mac's viewport, before and
-//   after output (styles and wide characters included);
+//   after output (as text: styles are compared by mirror-e2e);
+// - the keyboard: a tap focuses the terminal and the keyboard comes up
+//   below it, not over it; the bar's ctrl latches for the next key and
+//   is used up by it;
 // - typing from the app: text, Return, paste, ctrl-C;
+// - scrollback: scrolled up, the rows drawn are the Mac's rows there;
+//   back at the bottom it follows output again;
+// - background and back with a tab open, and the Mac's iPhone switch off
+//   and on: the app reconnects and catches up;
 // - relaunching the app reconnects to the paired Mac without a code.
 //
 // The app is driven through its Debug-only automation inbox
@@ -21,6 +30,7 @@
 // app so it starts unpaired, turns the iPhone link on for the run and
 // restores it, opens and closes its own tab, and unpairs on both sides.
 import { $ } from "bun";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -77,9 +87,21 @@ const device = await simulator();
 
 if (!Bun.argv.includes("--no-build")) {
   const project = join(ROOT, "ios/PigeonMobile.xcodeproj");
-  if (!(await Bun.file(join(project, "project.pbxproj")).exists())) {
-    await $`xcodegen generate --spec ${join(ROOT, "ios/project.yml")}`.quiet();
+  // Always: the project is generated from project.yml and the source
+  // tree, and a stale one would leave new files out of the build.
+  await $`xcodegen generate --spec ${join(ROOT, "ios/project.yml")}`.quiet();
+  // Xcode, like SwiftPM, doesn't relink when the VT kernel library is
+  // rebuilt (scripts/pigeonkit-build.ts): an app older than it goes.
+  const library = join(ROOT, "vendor/ghostty-vt-out/lib/ghostty-vt.xcframework/ios-arm64-simulator/libghostty-vt-fat.a");
+  if (!existsSync(library)) {
+    console.log(`missing ${library}: run scripts/build-ghostty-vt.sh`);
+    process.exit(1);
   }
+  // (The linked code is in the executable, or in Pigeon.debug.dylib for
+  // debug builds; the bundle directory's own time doesn't move.)
+  const linked = ["Pigeon", "Pigeon.debug.dylib"].map((name) => join(APP, name)).filter(existsSync)
+    .map((path) => statSync(path).mtimeMs);
+  if (linked.length && Math.max(...linked) < statSync(library).mtimeMs) rmSync(APP, { recursive: true });
   const build = await $`xcodebuild -project ${project} -scheme PigeonMobile -destination ${`platform=iOS Simulator,id=${device}`} -derivedDataPath ${join(ROOT, "ios/build")} build`.nothrow().quiet();
   if (build.exitCode !== 0) {
     console.log(build.stdout.toString().split("\n").filter((l) => /error:|BUILD FAILED/.test(l)).join("\n"));
@@ -148,17 +170,33 @@ let macID = "";
 try {
   await app.launch();
 
-  // Pairing.
+  // Pairing: a link from outside only asks.
   const { url } = await driver("POST", "/mobile/pair");
-  await app.send({ command: "pair", link: url });
+  const newDevices = async () =>
+    ((await driver("GET", "/mobile/state")).devices ?? []).filter((d: any) => !knownDevices.has(d.id));
+  await app.send({ command: "open-link", link: url });
+  let offered = "";
+  check("an opened link asks first, naming the Mac and its fingerprint", await until(async () =>
+    /^confirm\(.+, [0-9A-F]{4}(-[0-9A-F]{4}){4}\)$/.test(offered = String((await app.state())?.pairing))), offered);
+  await sleep(1500);
+  check("and pairs nothing before the answer", (await newDevices()).length === 0
+    && (await app.state())?.macs?.length === 0);
+  await app.send({ command: "cancel-pairing" });
+  check("cancelling declines it", await until(async () => (await app.state())?.pairing === "idle"));
+  await sleep(500);
+  check("and still nothing is paired", (await newDevices()).length === 0 && (await app.state())?.macs?.length === 0);
+
+  await app.send({ command: "open-link", link: url });
+  await until(async () => String((await app.state())?.pairing).startsWith("confirm("));
+  await app.send({ command: "confirm-pairing" });
   let mac: any = null;
-  check("the app pairs from the code", await until(async () => {
+  check("a confirmed link pairs", await until(async () => {
     const state = await app.state();
     mac = state?.macs?.[0];
     return String(state?.pairing).startsWith("paired") && mac?.status === "connected";
   }, 15000), JSON.stringify(mac));
   macID = mac?.id ?? "";
-  const phone = (await driver("GET", "/mobile/state")).devices.find((d: any) => !knownDevices.has(d.id));
+  const phone = (await newDevices())[0];
   check("the Mac lists the app as a connected device", phone?.connected === true, JSON.stringify(phone));
 
   check("the tab list arrives", await until(async () =>
@@ -176,8 +214,20 @@ try {
     normalize((await app.screen()).text ?? "") === (mac1 = await macViewport())),
     `phone:\n${normalize((await app.screen()).text ?? "")}\nmac:\n${mac1}`);
   const shown = await app.screen();
-  const grid = await driver("GET", "/state");
-  check("the app draws the Mac's grid size", shown.cols > 20 && shown.rows > 5, JSON.stringify({ cols: shown.cols, rows: shown.rows, grid: grid.resizeIncrements }));
+  // The grid as the Mac's shell sees it.
+  await run("echo grid-$(tput lines)x$(tput cols)");
+  let grid = "";
+  await until(async () => !!(grid = (await macScreen()).match(/^grid-(\d+x\d+)$/m)?.[1] ?? ""));
+  check("the app draws the Mac's grid", `${shown.rows}x${shown.cols}` === grid, JSON.stringify({ phone: [shown.rows, shown.cols], mac: grid }));
+
+  // The keyboard.
+  await app.send({ command: "tap" });
+  let terminal: any = null;
+  check("a tap focuses the terminal and brings up the keyboard", await until(async () =>
+    (terminal = (await app.state())?.terminal)?.firstResponder === true && terminal.keyboardTop != null),
+    JSON.stringify(terminal));
+  check("the keyboard sits below the terminal, not over it",
+    terminal?.keyboardTop != null && terminal.bottom <= terminal.keyboardTop + 0.5, JSON.stringify(terminal));
 
   // Typing from the app.
   await app.send({ command: "type", text: "echo typed-$((5*5))" });
@@ -195,12 +245,62 @@ try {
   check("ctrl-C interrupts the Mac's foreground program", await until(async () => /^after-7$/m.test(await macScreen())));
   check("the app sees the result", await until(async () => /^after-7$/m.test((await app.screen()).text ?? "")));
 
+  await app.send({ command: "type", text: "sleep 30\n" });
+  await sleep(500);
+  await app.send({ command: "bar", button: "ctrl" });
+  check("the bar's ctrl latches", await until(async () => (await app.state())?.terminal?.latched === 2));
+  await app.send({ command: "type", text: "c" });
+  check("and the next key uses it up", await until(async () => (await app.state())?.terminal?.latched === 0));
+  await app.send({ command: "type", text: "echo latched-$((8*8))\n" });
+  check("ctrl + c from the bar interrupts the Mac's program", await until(async () => /^latched-64$/m.test(await macScreen())));
+
+  // Scrollback.
+  await run("clear; seq 1 300");
+  check("output fills the scrollback", await until(async () => /^300$/m.test((await app.screen()).text ?? "")));
+  await app.send({ command: "scroll", row: 100 });
+  let scrolled: any = null;
+  check("scrolling up moves off the live screen", await until(async () => {
+    const state = await app.state();
+    scrolled = { ...state?.terminal, offset: state?.screen?.offset, atBottom: state?.screen?.atBottom };
+    return scrolled.topRow === 100 && scrolled.following === false && scrolled.atBottom === false;
+  }), JSON.stringify(scrolled));
+  const shownRows = ((await app.screen()).text ?? "").split("\n");
+  const macRows = (await macScreen()).split("\n").slice(scrolled.offset, scrolled.offset + shownRows.length);
+  check("the rows drawn there are the Mac's rows there",
+    normalize(shownRows.join("\n")) === normalize(macRows.join("\n")),
+    `phone: ${shownRows.slice(0, 3)} mac: ${macRows.slice(0, 3)}`);
+  await app.send({ command: "scroll" });
+  check("back at the bottom it follows again", await until(async () => {
+    const state = await app.state();
+    return state?.terminal?.following === true && state?.screen?.atBottom === true;
+  }));
+  await run("echo live-$((3*11))");
+  check("and shows new output", await until(async () => /^live-33$/m.test((await app.screen()).text ?? "")));
+
+  // Background and back, with the tab open.
+  await $`xcrun simctl launch ${device} com.apple.Preferences`.quiet();
+  check("in the background the app lets go", await until(async () => (await newDevices())[0]?.connected === false));
+  await run("echo while-away-$((9*9))");
+  await sleep(500);
+  await $`xcrun simctl launch ${device} ${BUNDLE} -PigeonAutomation YES`.quiet();
+  check("back in front it reconnects and catches up", await until(async () =>
+    /^while-away-81$/m.test((await app.screen()).text ?? ""), 15000));
+
+  // The Mac's iPhone switch off and on.
+  await driver("POST", "/mobile/enable", { enabled: false });
+  check("with the Mac's switch off the app is disconnected", await until(async () =>
+    (await app.state())?.macs?.[0]?.status !== "connected"));
+  await run("echo while-off-$((7*7))");
+  await driver("POST", "/mobile/enable", { enabled: true });
+  check("switched on again it reconnects and catches up", await until(async () =>
+    /^while-off-49$/m.test((await app.screen()).text ?? ""), 30000));
+
   // Relaunch: the paired Mac reconnects without a code.
   await app.launch();
   check("a relaunched app reconnects without a code", await until(async () =>
     (await app.state())?.macs?.[0]?.status === "connected", 15000));
   await app.send({ command: "open", mac: macID, tab });
-  check("and shows the tab again", await until(async () => /^after-7$/m.test((await app.screen()).text ?? "")));
+  check("and shows the tab again", await until(async () => /^while-off-49$/m.test((await app.screen()).text ?? "")));
 } finally {
   if (macID) await app.send({ command: "forget", mac: macID }).catch(() => {});
   for (const d of (await driver("GET", "/mobile/state")).devices ?? []) {
