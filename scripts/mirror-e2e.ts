@@ -195,6 +195,28 @@ console.log(`     (flood took ${floodSeconds.toFixed(1)} s; slow viewer used ${r
 joiner.quit();
 slow.quit();
 
+// Scrollback at its limit: a viewer restored from a snapshot, then more
+// output, so both sides prune history. Short lines (many rows per page).
+await run("seq 1 2500000; echo seq-done");
+for (let i = 0; i < 60; i++) {
+  await sleep(500);
+  if (/seq-done/.test((await replica.text()).text ?? "")) break;
+}
+await sleep(500);
+const restored = new Replica(tab);
+await sleep(800);
+await run("for i in $(seq 1 20); do echo after-limit-$i; done");
+await sleep(800);
+// Only meaningful if history was actually pruned: the oldest line left is
+// no longer seq's first. (macOS seq prints numbers past a million as
+// floats: 2.45726e+06.)
+const oldest = ((await restored.text()).text ?? "").split("\n").find((line: string) => line.trim() !== "");
+check("the terminal reached its scrollback limit", oldest !== undefined && Number(oldest) > 1,
+  `oldest line: ${JSON.stringify(oldest)}`);
+await verify(restored, "a snapshot-restored viewer prunes history like the terminal");
+await verify(replica, "a viewer that followed all along does too");
+restored.quit();
+
 // A config reload changes colors without pty bytes: the kernel says
 // resync and the replica gets a new snapshot.
 const snapshotsBefore = (await replica.verify()).snapshots;
