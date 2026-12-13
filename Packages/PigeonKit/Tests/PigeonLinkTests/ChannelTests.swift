@@ -52,6 +52,23 @@ final class ChannelTests: XCTestCase {
         XCTAssertThrowsError(try decoder.feed(Data([1, 1] + Array("{\"t\":\"warp\"}".utf8))))
     }
 
+    /// 64 MB of zeros packs into a few kilobytes; decoding must stop at
+    /// the limit instead of producing it all first.
+    func testDecompressionStopsAtTheLimit() throws {
+        let zeros = Data(count: 64 << 20)
+        let packed = try XCTUnwrap((zeros as NSData).compressed(using: .lzfse) as Data)
+        XCTAssertLessThan(packed.count, 64 << 10)
+        XCTAssertThrowsError(try LinkCodec.decompress(packed, limit: 1 << 20)) {
+            XCTAssertEqual($0 as? LinkCodec.Failure, .tooLarge)
+        }
+        XCTAssertEqual(try LinkCodec.decompress(packed, limit: 64 << 20).count, 64 << 20)
+        // A compressed control message is refused.
+        var control = Data([1]); control.append(Data(repeating: 0x20, count: 4096))
+        let packedControl = try XCTUnwrap((control as NSData).compressed(using: .lzfse) as Data)
+        var decoder = LinkCodec.Decoder()
+        XCTAssertThrowsError(try decoder.feed(Data([3]) + packedControl))
+    }
+
     let mac = Curve25519.KeyAgreement.PrivateKey()
     let phone = Curve25519.KeyAgreement.PrivateKey()
     let hello = Link.Hello(app: "test", device: "Test iPhone", ghostty: "1.4.0", snapshotFormat: 1)

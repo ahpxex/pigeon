@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 /// Turns `Link.Message`s into Noise plaintexts and back.
@@ -90,13 +91,47 @@ public enum LinkCodec {
             pending = Data()
             pendingFlags = nil
             if flags & 2 != 0 {
-                guard let unpacked = try? (body as NSData).decompressed(using: .lzfse) as Data else {
-                    throw Failure.malformed("bad compression")
-                }
-                guard unpacked.count <= LinkCodec.maxMessage else { throw Failure.tooLarge }
-                body = unpacked
+                body = try LinkCodec.decompress(body, limit: LinkCodec.maxMessage)
+                // Only terminal frames are ever compressed.
+                guard body.first == 2 else { throw Failure.malformed("compressed control message") }
             }
             return try LinkCodec.decodeBody(body)
+        }
+    }
+
+    /// LZFSE-decode, stopping as soon as the output would pass `limit`:
+    /// a few kilobytes can expand to gigabytes, so the size is checked
+    /// while decoding, never after.
+    static func decompress(_ input: Data, limit: Int) throws -> Data {
+        let chunk = 1 << 16
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_LZFSE) == COMPRESSION_STATUS_OK else {
+            throw Failure.malformed("decompressor")
+        }
+        defer { compression_stream_destroy(stream) }
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunk)
+        defer { buffer.deallocate() }
+        var output = Data()
+        return try input.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Data in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { throw Failure.malformed("empty") }
+            stream.pointee.src_ptr = base
+            stream.pointee.src_size = raw.count
+            while true {
+                stream.pointee.dst_ptr = buffer
+                stream.pointee.dst_size = chunk
+                let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunk - stream.pointee.dst_size
+                guard output.count + produced <= limit else { throw Failure.tooLarge }
+                output.append(buffer, count: produced)
+                switch status {
+                case COMPRESSION_STATUS_END: return output
+                case COMPRESSION_STATUS_OK:
+                    // No progress with input left means a truncated stream.
+                    if produced == 0 && stream.pointee.src_size == 0 { throw Failure.malformed("truncated compression") }
+                default: throw Failure.malformed("bad compression")
+                }
+            }
         }
     }
 
