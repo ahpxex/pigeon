@@ -54,6 +54,10 @@ final class MacSession: ObservableObject, Identifiable {
 
     let connection: MacConnection
     let frames = FrameSignal()
+    /// Typing, keys and pastes go out one after another, in the order
+    /// they were made: a task per message could overtake the one before
+    /// (a key pressed right after text arriving first).
+    private nonisolated let outbox: AsyncStream<Link.Control>.Continuation
     private var streamForTab: [String: UInt32] = [:]
     private var wantConnected = false
     private var connectTask: Task<Void, Never>?
@@ -70,6 +74,17 @@ final class MacSession: ObservableObject, Identifiable {
         self.id = mac.id
         self.mac = mac
         self.connection = connection
+        let (controls, outbox) = AsyncStream.makeStream(of: Link.Control.self)
+        self.outbox = outbox
+        Task { [weak self] in
+            for await control in controls {
+                do {
+                    try await connection.send(control)
+                } catch {
+                    self?.notice = MacConnection.describe(error)
+                }
+            }
+        }
         connection.onEvent = { [weak self, frames] event in
             if case .frames(let stream) = event {
                 frames.mark(stream)
@@ -211,8 +226,10 @@ final class MacSession: ObservableObject, Identifiable {
     }
 
     func send(_ control: Link.Control) {
-        Task {
-            do { try await connection.send(control) } catch { notice = MacConnection.describe(error) }
-        }
+        outbox.yield(control)
+    }
+
+    deinit {
+        outbox.finish()
     }
 }
