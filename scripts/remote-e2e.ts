@@ -59,6 +59,10 @@ if (!initial || typeof initial !== "object") {
   process.exit(2);
 }
 const wasEnabled: boolean = initial.enabled;
+// The iPhone link also holds approvals while it is on (with a phone
+// paired); off for this run, so "Remote Control off" means nothing holds.
+const mobileWasEnabled: boolean = (await driver("GET", "/mobile/state")).enabled;
+if (mobileWasEnabled) await driver("POST", "/mobile/enable", { enabled: false });
 await driver("POST", "/remote/enable", { enabled: true });
 const state = await driver("GET", "/remote/state");
 const CLI: string = state.cli;
@@ -618,6 +622,7 @@ try {
 } finally {
   await driver("POST", "/tabs/close", { id: tabID }).catch(() => {});
   await driver("POST", "/remote/enable", { enabled: wasEnabled }).catch(() => {});
+  if (mobileWasEnabled) await driver("POST", "/mobile/enable", { enabled: true }).catch(() => {});
 }
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");

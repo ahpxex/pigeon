@@ -13,7 +13,8 @@ import Foundation
 ///   wrapper that posts its argv to the socket. All logic lives in
 ///   ControlCommands, so the CLI never needs updating in lockstep.
 /// - While enabled, coding agents' tool approvals are routed through
-///   PermissionBroker (banner in the tab + `pigeon approve`).
+///   PermissionBroker (banner in the tab + `pigeon approve`); so they are
+///   while a paired iPhone may connect (MobileService.takesApprovals).
 @MainActor
 final class RemoteControl: ObservableObject {
     static let shared = RemoteControl()
@@ -78,10 +79,8 @@ final class RemoteControl: ObservableObject {
         server?.stop()
         server = nil
         // Anything held for a remote decision goes back to the agent's
-        // own prompt; nobody can approve it remotely anymore.
-        for request in PermissionBroker.shared.pending {
-            PermissionBroker.shared.resolve(id: request.id, decision: .release, by: .pigeon)
-        }
+        // own prompt, unless a paired iPhone can still answer it.
+        PermissionBroker.shared.releaseUnlessHolding()
     }
 
     // MARK: CLI

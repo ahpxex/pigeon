@@ -80,6 +80,11 @@ final class MobileService: ObservableObject {
         if enabled { start() } else { stop() }
     }
 
+    /// Agents' approvals, questions and plans are held for a decision
+    /// (PermissionBroker) while a paired phone may connect: it can answer
+    /// them, as can the tab's banner.
+    var takesApprovals: Bool { isEnabled && !devices.isEmpty }
+
     /// This Mac as phones see it.
     var macName: String {
         let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
@@ -121,6 +126,7 @@ final class MobileService: ObservableObject {
         connected.removeAll()
         if let feedListener { MobileTabFeed.shared.stopListening(feedListener) }
         feedListener = nil
+        PermissionBroker.shared.releaseUnlessHolding()
     }
 
     private func fail(_ message: String) {
@@ -228,6 +234,7 @@ final class MobileService: ObservableObject {
         }
         links.removeValue(forKey: id)?.terminate()
         connected.remove(id)
+        PermissionBroker.shared.releaseUnlessHolding()
     }
 
     // MARK: - Connections

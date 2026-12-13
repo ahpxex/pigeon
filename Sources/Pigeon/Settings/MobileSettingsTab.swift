@@ -35,7 +35,10 @@ struct MobileSettingsTab: View {
                 }
             } footer: {
                 Text("A paired iPhone shows this Mac's terminals live and can type into them. "
-                    + "Connections are end-to-end encrypted and only phones paired here are answered.")
+                    + "Connections are end-to-end encrypted and only phones paired here are answered.\n\n"
+                    + "While this is on and an iPhone is paired, coding agents' approvals, questions "
+                    + "and plans wait in Pigeon (the tab's banner, or the iPhone) instead of the "
+                    + "agent's own prompt — Codex shows no prompt of its own meanwhile.")
             }
 
             Section("Paired iPhones") {

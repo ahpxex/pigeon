@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 /// A coding agent in this tab is waiting on the user and Pigeon holds the
-/// request (PermissionBroker, while Remote Control is on): a tool to
-/// approve, Claude Code's questions to answer, or its plan to approve.
-/// Answer here, remotely with the `pigeon` CLI, or hand it back to the
-/// agent's own prompt. Floats at the top so it never covers the agent's
-/// own dialog at the bottom of the screen (Claude Code keeps showing it
-/// meanwhile).
+/// request (PermissionBroker, while Remote Control or the iPhone link is
+/// on): a tool to approve, Claude Code's questions to answer, or its plan
+/// to approve. Answer here, remotely with the `pigeon` CLI or a paired
+/// iPhone, or hand it back to the agent's own prompt. Floats at the top
+/// so it never covers the agent's own dialog at the bottom of the screen
+/// (Claude Code keeps showing it meanwhile).
 ///
 /// No keyboard shortcuts: the terminal keeps keyboard focus, and Enter
 /// must keep going to the terminal. Only a question's text field takes

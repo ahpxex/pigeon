@@ -3,8 +3,14 @@ import Foundation
 /// Tool approvals routed through Pigeon. A coding agent's PermissionRequest
 /// hook (Claude Code, Codex) posts to the agent server's /permission and
 /// blocks; the request waits here until someone decides — in the tab's
-/// approval banner, or remotely through the control CLI — or until the
-/// hook goes away because the agent's own prompt was answered first.
+/// approval banner, remotely through the control CLI, or on a paired
+/// iPhone — or until the hook goes away because the agent's own prompt was
+/// answered first.
+///
+/// Requests are held only while something outside the terminal can answer
+/// them (`isHolding`): Remote Control is on, or the iPhone link is on with
+/// a phone paired. Otherwise the hook returns at once with no decision and
+/// the agent asks in the terminal as if Pigeon weren't there.
 ///
 /// Every request resolves exactly once (first decision wins). `release`
 /// hands the decision back to the agent's own prompt: the hook prints
@@ -152,6 +158,11 @@ final class PermissionBroker: ObservableObject {
     /// "no decision" instead of a killed hook.
     static let holdLimit: TimeInterval = 3_480
 
+    /// Whether new requests are held for a decision (see the type's notes).
+    static var isHolding: Bool {
+        RemoteControl.shared.isEnabled || MobileService.shared.takesApprovals
+    }
+
     @Published private(set) var pending: [Request] = []
     private var continuations: [String: CheckedContinuation<Decision, Never>] = [:]
 
@@ -195,6 +206,17 @@ final class PermissionBroker: ObservableObject {
         }
         continuation.resume(returning: decision)
         return true
+    }
+
+    /// Hand every pending request back to its agent's own prompt once
+    /// nothing outside the terminal can answer it anymore (Remote Control
+    /// and the iPhone link were both turned off, or the last phone was
+    /// unpaired).
+    func releaseUnlessHolding() {
+        guard !Self.isHolding else { return }
+        for request in pending {
+            resolve(id: request.id, decision: .release, by: .pigeon)
+        }
     }
 
     /// Release every request of a surface (its tab closed).

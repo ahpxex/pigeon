@@ -59,7 +59,7 @@ extension AgentServer {
             return
         }
         Task { @MainActor in
-            guard RemoteControl.shared.isEnabled,
+            guard PermissionBroker.isHolding,
                   TabManager.tab(agentSurfaceID: surfaceID) != nil
             else {
                 self.respond(connection, decision: .release)
