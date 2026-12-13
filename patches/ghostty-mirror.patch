@@ -1,5 +1,5 @@
 diff --git a/include/ghostty.h b/include/ghostty.h
-index 8df3c7d..9b74433 100644
+index 8df3c7d..cfe5a03 100644
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
 @@ -529,6 +529,20 @@ typedef struct {
@@ -23,17 +23,17 @@ index 8df3c7d..9b74433 100644
  // Config types
  
  // config.Path
-@@ -1192,6 +1206,10 @@ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
- GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
- GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
- GHOSTTY_API void ghostty_surface_grid_origin(ghostty_surface_t, double*, double*);
+@@ -1241,6 +1255,10 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
+                                               ghostty_selection_s,
+                                               ghostty_text_s*);
+ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
 +GHOSTTY_API void ghostty_surface_mirror_set(ghostty_surface_t,
 +                                            ghostty_mirror_cb,
 +                                            void*);
 +GHOSTTY_API int ghostty_surface_mirror_snapshot(ghostty_surface_t);
- GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
- GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);
- GHOSTTY_API void ghostty_surface_set_color_scheme(ghostty_surface_t,
+ 
+ #ifdef __APPLE__
+ GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
 diff --git a/src/Surface.zig b/src/Surface.zig
 index 369bb23..e42c935 100644
 --- a/src/Surface.zig
@@ -48,7 +48,7 @@ index 369bb23..e42c935 100644
  
          .start_search => {
 diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
-index d523866..ca74952 100644
+index d523866..078e90d 100644
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
 @@ -15,6 +15,7 @@ const global = @import("../global.zig");
@@ -59,8 +59,8 @@ index d523866..ca74952 100644
  const terminal = @import("../terminal/main.zig");
  const CoreApp = @import("../App.zig");
  const CoreInspector = @import("../inspector/main.zig").Inspector;
-@@ -2032,6 +2033,32 @@ pub const CAPI = struct {
-         y.* = @as(f64, @floatFromInt(padding.top)) / scale.y;
+@@ -2055,6 +2056,32 @@ pub const CAPI = struct {
+         surface.colorSchemeCallback(scheme);
      }
  
 +    /// Pigeon: set (callback non-null) or clear the terminal mirror. See
@@ -89,14 +89,14 @@ index d523866..ca74952 100644
 +        return 0;
 +    }
 +
-     /// Returns the PID of the foreground process for the surface PTY.
-     export fn ghostty_surface_foreground_pid(surface: *Surface) u64 {
-         return surface.core_surface.getProcessInfo(.foreground_pid) orelse 0;
+     /// Update the content scale of the surface.
+     export fn ghostty_surface_set_content_scale(surface: *Surface, x: f64, y: f64) void {
+         surface.updateContentScale(x, y);
 diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
-index 49bd6e0..86a85aa 100644
+index 49bd6e0..557c629 100644
 --- a/src/termio/Termio.zig
 +++ b/src/termio/Termio.zig
-@@ -73,6 +73,100 @@ last_cursor_reset: ?std.Io.Timestamp = null,
+@@ -73,6 +73,101 @@ last_cursor_reset: ?std.Io.Timestamp = null,
  /// to keep track of any state or if its already been freed.
  thread_enter_state: ?*ThreadEnterState = null,
  
@@ -134,9 +134,10 @@ index 49bd6e0..86a85aa 100644
 +    /// The grid was resized: cols u16, rows u16, cell width px u32,
 +    /// cell height px u32, little endian.
 +    resize = 1,
-+    /// The terminal changed without pty bytes (config colors, clear
-+    /// screen, reset, synchronized output timeout). A replica can't
-+    /// reproduce that; it needs a new snapshot.
++    /// The terminal changed in a way a replica can't reproduce from the
++    /// events: without pty bytes (config colors, clear screen, reset,
++    /// synchronized output timeout) or from local resources (a Kitty
++    /// image read from a file). It needs a new snapshot.
 +    resync = 2,
 +    /// A complete snapshot (ghostty snapshot format) taken at exactly
 +    /// this point in the event order.
@@ -197,7 +198,7 @@ index 49bd6e0..86a85aa 100644
  /// The state we need to keep around only until we enter the IO
  /// thread. Then we can throw it all away.
  const ThreadEnterState = struct {
-@@ -346,6 +440,8 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+@@ -346,6 +441,8 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
          .terminal_stream = .init(.{
              .allocator = alloc,
              .handler = handler,
@@ -206,7 +207,7 @@ index 49bd6e0..86a85aa 100644
          }),
          .thread_enter_state = thread_enter_state,
      };
-@@ -481,6 +577,10 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+@@ -481,6 +578,10 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
      self.terminal_stream.handler.changeConfig(&self.config);
      td.backend.changeConfig(&self.config);
  
@@ -217,7 +218,7 @@ index 49bd6e0..86a85aa 100644
      // Update the configuration that we know about.
      //
      // Specific things we don't update:
-@@ -552,6 +652,16 @@ pub fn resize(
+@@ -552,6 +653,16 @@ pub fn resize(
              },
          );
  
@@ -234,7 +235,7 @@ index 49bd6e0..86a85aa 100644
          // If we have size reporting enabled we need to send a report.
          if (self.terminal.modes.get(.in_band_size_reports)) {
              try self.sizeReportLocked(td, .mode_2048);
-@@ -598,6 +708,7 @@ pub fn resetSynchronizedOutput(self: *Termio) void {
+@@ -598,6 +709,7 @@ pub fn resetSynchronizedOutput(self: *Termio) void {
      self.renderer_state.mutex.lockUncancelable(global.io());
      defer self.renderer_state.mutex.unlock(global.io());
      self.terminal.modes.set(.synchronized_output, false);
@@ -242,7 +243,7 @@ index 49bd6e0..86a85aa 100644
      self.renderer_wakeup.notify() catch {};
  }
  
-@@ -607,6 +718,10 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
+@@ -607,6 +719,10 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
          self.renderer_state.mutex.lockUncancelable(global.io());
          defer self.renderer_state.mutex.unlock(global.io());
  
@@ -253,7 +254,7 @@ index 49bd6e0..86a85aa 100644
          // If we're on the alternate screen, we do not clear. Since this is an
          // emulator-level screen clear, this messes up the running programs
          // knowledge of where the cursor is and causes rendering issues. So,
-@@ -712,6 +827,9 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+@@ -712,6 +828,9 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
  
  /// Process output from readdata but the lock is already held.
  fn processOutputLocked(self: *Termio, buf: []const u8) void {
@@ -263,3 +264,43 @@ index 49bd6e0..86a85aa 100644
      // Schedule a render. We can call this first because we have the lock.
      self.terminal_stream.handler.queueRender() catch unreachable;
  
+@@ -753,6 +872,12 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+         self.terminal_stream.nextSlice(buf);
+     }
+ 
++    // Pigeon: the bytes above did something a mirror can't replay.
++    if (self.terminal_stream.handler.mirror_resync) {
++        self.terminal_stream.handler.mirror_resync = false;
++        self.mirrorEventLocked(.resync, &.{});
++    }
++
+     // If our stream handling caused messages to be sent to the mailbox
+     // thread, then we need to wake it up so that it processes them.
+     if (self.terminal_stream.handler.termio_messaged) {
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50..2db7359 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -89,6 +89,12 @@ pub const StreamHandler = struct {
+     /// to wake up the termio thread.
+     termio_messaged: bool = false,
+ 
++    /// Pigeon: set when a sequence changed the terminal using something only
++    /// this machine has (a Kitty image read from a file, temp file or
++    /// shared memory). A mirror replaying the same bytes can't reproduce
++    /// that, so Termio asks it to resync. See Termio.Mirror.
++    mirror_resync: bool = false,
++
+     /// This is set to true when we've seen a title escape sequence. We use
+     /// this to determine if we need to default the window title.
+     seen_title: bool = false,
+@@ -513,6 +519,9 @@ pub const StreamHandler = struct {
+         switch (result) {
+             .unknown => return,
+             .kitty => |*kitty_cmd| {
++                if (kitty_cmd.transmission()) |t| {
++                    if (t.medium != .direct) self.mirror_resync = true;
++                }
+                 if (self.terminal.kittyGraphics(global.io(), self.alloc, kitty_cmd)) |resp| {
+                     var buf: [1024]u8 = undefined;
+                     var writer: std.Io.Writer = .fixed(&buf);
