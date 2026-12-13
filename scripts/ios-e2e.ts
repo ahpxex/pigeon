@@ -305,11 +305,17 @@ try {
     const screen = await macScreen();
     return screen.includes(`ime-汉字${word}`) && !screen.includes(`pin ${word}`);
   }));
+  await app.send({ command: "bar", button: "ctrl" });
+  await app.send({ command: "compose", text: "w" });
+  await app.send({ command: "commit" });
+  check("a commit is text, and ctrl latched on the bar stays for the next key", await until(async () =>
+    (await macScreen()).includes(`ime-汉字${word}w`) && (await app.state())?.terminal?.latched === 2));
+  await app.send({ command: "bar", button: "ctrl" });
   await app.send({ command: "compose", text: "q" });
   await app.send({ command: "bar", button: "-" });
   await app.send({ command: "type", text: "\n" });
   check("a bar key mid-composition commits it first, in order", await until(async () =>
-    new RegExp(`^ime-汉字${word}q-$`, "m").test(await macScreen())));
+    new RegExp(`^ime-汉字${word}wq-$`, "m").test(await macScreen())));
   check("and the composition is gone", (await app.state())?.terminal?.composition == null);
 
   // Fitted to the phone.

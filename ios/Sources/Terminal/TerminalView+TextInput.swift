@@ -21,9 +21,13 @@ extension TerminalView {
     }
 
     func insertText(_ text: String) {
+        guard !composition.text.isEmpty else {
+            type(text)
+            return
+        }
         // An input method's commit replaces what it composed.
-        if !composition.text.isEmpty { composition = TerminalComposition() }
-        type(text)
+        composition = TerminalComposition()
+        commit(text)
     }
 
     func deleteBackward() {
@@ -54,7 +58,7 @@ extension TerminalView {
     func unmarkText() {
         let text = composition.text
         composition = TerminalComposition()
-        if !text.isEmpty { type(text) }
+        if !text.isEmpty { commit(text) }
     }
 
     /// Commits what is being composed, as shown, when something outside
@@ -68,7 +72,14 @@ extension TerminalView {
         composition = TerminalComposition()
         inputDelegate?.textDidChange(self)
         inputDelegate?.selectionDidChange(self)
-        type(text)
+        commit(text)
+    }
+
+    /// Composed text, committed: text, never a chord — Control or Option
+    /// latched on the bar stays for the next key.
+    private func commit(_ text: String) {
+        session.send(.text(tab: tabID, text: text))
+        jumpToBottom()
     }
 
     var markedTextRange: UITextRange? {
