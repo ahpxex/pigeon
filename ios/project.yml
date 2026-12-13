@@ -77,3 +77,23 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         CODE_SIGN_STYLE: Automatic
+    scheme:
+      testTargets:
+        - PigeonMobileUITests
+
+  # Typing through the system's input methods: taps on the on-screen
+  # keyboard, which only XCTest can make (its typeText goes past input
+  # methods). Run by scripts/ios-e2e.ts against the app it has paired.
+  PigeonMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: PigeonMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ahpx.pigeon.mobile.uitests
+        TEST_TARGET_NAME: PigeonMobile
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES

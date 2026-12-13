@@ -12,7 +12,8 @@ import UIKit
 ///      (`xcrun simctl spawn <device> notifyutil -p …`);
 ///   3. the app runs every inbox command in name order, deleting each, and
 ///      rewrites `Documents/automation/state.json` (also after each new
-///      frame a terminal draws).
+///      frame a terminal draws, and each change to what an input method
+///      is composing).
 ///
 /// Not a URL scheme: iOS asks "Open in Pigeon?" for every `simctl openurl`,
 /// and nothing can answer that from the command line.
@@ -243,6 +244,14 @@ enum Automation {
     }
 
     /// Called whenever a terminal view drew a new frame.
+    /// The composition is drawn on the phone only (the Mac gets nothing
+    /// until it commits), so no frame from the Mac rewrites the state.
+    static func compositionChanged(_ view: TerminalView) {
+        guard enabled else { return }
+        terminal = view
+        writeState()
+    }
+
     static func terminalDrew(_ view: TerminalView, frame: ScreenFrame) {
         guard enabled else { return }
         terminal = view
@@ -308,6 +317,10 @@ enum Automation {
             }
             let position = terminal.scrollPosition
             let frame = terminal.convert(terminal.bounds, to: nil)
+            let shownFrame: [Double] = [frame.minX, frame.minY, frame.width, frame.height].map { Double($0) }
+            // The content's (top, bottom), then the view's safe area's.
+            let insets: [Double] = [terminal.contentInset.top, terminal.contentInset.bottom,
+                                    terminal.safeAreaInsets.top, terminal.safeAreaInsets.bottom].map { Double($0) }
             state["terminal"] = [
                 "tab": terminal.tabID, "firstResponder": terminal.isFirstResponder,
                 "latched": Int(terminal.latchedModifiers.rawValue),
@@ -316,6 +329,7 @@ enum Automation {
                 "contentWidth": Double(terminal.zoomState.contentWidth),
                 "visibleX": Double(terminal.zoomState.visible.minX), "visibleWidth": Double(terminal.zoomState.visible.width),
                 "cellWidth": Double(terminal.zoomState.contentWidth) / Double(max(1, lastCols)),
+                "frame": shownFrame, "insets": insets,
                 "bottom": Double(frame.maxY - terminal.contentInset.bottom), "keyboardTop": keyboardTop.map(Double.init) as Any,
                 "keyboardBar": terminal.isFirstResponder ? terminal.keyboardBarFrames : [:],
                 "readableTop": Double(frame.minY + terminal.contentInset.top),

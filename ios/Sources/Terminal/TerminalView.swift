@@ -55,7 +55,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     // Text input (TerminalView+TextInput): what an input method is
     // composing, kept on the phone until it is committed.
     var composition = TerminalComposition() {
-        didSet { canvas.composition = composition.text.isEmpty ? nil : composition }
+        didSet {
+            canvas.composition = composition.text.isEmpty ? nil : composition
+            Automation.compositionChanged(self)
+        }
     }
     weak var inputDelegate: UITextInputDelegate?
     var markedTextStyle: [NSAttributedString.Key: Any]?
@@ -102,6 +105,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
         keyboardDismissMode = .interactive
         contentInsetAdjustmentBehavior = .never
         keyboardBar.view = self
+        accessibilityIdentifier = "terminal"
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification,

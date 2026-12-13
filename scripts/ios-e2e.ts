@@ -116,7 +116,7 @@ if (!Bun.argv.includes("--no-build")) {
   const linked = ["Pigeon", "Pigeon.debug.dylib"].map((name) => join(APP, name)).filter(existsSync)
     .map((path) => statSync(path).mtimeMs);
   if (linked.length && Math.max(...linked) < statSync(library).mtimeMs) rmSync(APP, { recursive: true });
-  const build = await $`xcodebuild -project ${project} -scheme PigeonMobile -destination ${`platform=iOS Simulator,id=${device}`} -derivedDataPath ${join(ROOT, "ios/build")} build`.nothrow().quiet();
+  const build = await $`xcodebuild -project ${project} -scheme PigeonMobile -destination ${`platform=iOS Simulator,id=${device}`} -derivedDataPath ${join(ROOT, "ios/build")} build-for-testing`.nothrow().quiet();
   if (build.exitCode !== 0) {
     console.log(build.stdout.toString().split("\n").filter((l) => /error:|BUILD FAILED/.test(l)).join("\n"));
     process.exit(1);
@@ -137,9 +137,24 @@ class PhoneApp {
   private get dir() { return join(this.container, "Documents/automation"); }
 
   async send(command: Record<string, unknown>) {
+    await this.queue(command);
+    await $`xcrun simctl spawn ${device} notifyutil -p ${BUNDLE}.automation`.quiet();
+  }
+
+  /// For the app's next launch: it runs what is in its inbox when it starts.
+  async queue(command: Record<string, unknown>) {
     const name = `${Date.now()}-${String(this.sequence++).padStart(6, "0")}.json`;
     await Bun.write(join(this.dir, "inbox", name), JSON.stringify(command));
-    await $`xcrun simctl spawn ${device} notifyutil -p ${BUNDLE}.automation`.quiet();
+  }
+
+  /// The state as last written, without asking for a new one (asking
+  /// makes the app run its inbox, which may hold commands meant for its
+  /// next launch). Where it is is looked up again: xcodebuild's reinstall
+  /// moves the app's data to a new container.
+  async peek(): Promise<any | null> {
+    const container = await $`xcrun simctl get_app_container ${device} ${BUNDLE} data`.nothrow().quiet();
+    if (container.exitCode === 0) this.container = container.text().trim();
+    return this.read();
   }
 
   private async read(): Promise<any | null> {
@@ -592,6 +607,48 @@ try {
   await driver("POST", "/mobile/enable", { enabled: true });
   check("switched on again it reconnects and catches up", await until(async () =>
     /^while-off-49$/m.test((await app.screen()).text ?? ""), 30000));
+
+  // A real input method: an XCTest taps the on-screen pinyin keyboard's
+  // keys and candidates (ios/UITests; XCTest's typeText and typeKey go
+  // past input methods). The test launches the app itself, so the tab it
+  // types into waits in the inbox, and it leaves the simulator on the
+  // software keyboard. The composition is watched without asking for
+  // state: asking runs the inbox in the app that is still up.
+  {
+    const { id: imeTab } = await driver("POST", "/tabs/new");
+    const imeMarker = `ime-${Math.random().toString(36).slice(2, 8)}-`;
+    await sleep(1200);
+    await app.queue({ command: "open", mac: macID, tab: imeTab });
+    let drawn: any = null;
+    let testing = true;
+    const watch = (async () => {
+      while (testing && !drawn) {
+        const composition = (await app.peek())?.terminal?.composition;
+        if (composition?.text && composition.frame?.length === 4) {
+          drawn = composition;
+          await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-ime.png`.nothrow().quiet();
+        }
+        await sleep(150);
+      }
+    })();
+    const test = await $`xcodebuild test-without-building -project ${join(ROOT, "ios/PigeonMobile.xcodeproj")} -scheme PigeonMobile -destination ${`platform=iOS Simulator,id=${device}`} -derivedDataPath ${join(ROOT, "ios/build")} -only-testing:PigeonMobileUITests`
+      // TEST_RUNNER_-prefixed variables reach the test, unprefixed.
+      .env({ ...process.env, TEST_RUNNER_PIGEON_TAB: imeTab, TEST_RUNNER_PIGEON_DRIVER: DRIVER, TEST_RUNNER_PIGEON_MARKER: imeMarker }).nothrow().quiet();
+    testing = false;
+    await watch;
+    const output = test.stdout.toString() + test.stderr.toString();
+    await Bun.write("/tmp/pigeon-ios-uitest.log", output);
+    // Passed, not skipped (a skip exits 0 too).
+    check("a real pinyin keyboard composes on the phone and commits once to the Mac (XCTest)",
+      test.exitCode === 0 && /Test Case .*testPinyin\w*\]' passed/.test(output),
+      output.split("\n").filter((l) => / error: |Test Case .* failed|Skipped/.test(l)).slice(0, 8).join("\n")
+        + "\n(all of it in /tmp/pigeon-ios-uitest.log)");
+    check("the composition is drawn on the phone while composing (screenshot /tmp/pigeon-ios-ime.png)",
+      drawn !== null, JSON.stringify(drawn));
+    check("and the Mac ran the line it was typed into", await until(async () =>
+      new RegExp(`^${imeMarker}你好世界$`, "m").test(await driver("GET", `/text?id=${imeTab}`))));
+    await driver("POST", "/tabs/close", { id: imeTab });
+  }
 
   // Relaunch: the paired Mac reconnects without a code.
   await app.launch();
