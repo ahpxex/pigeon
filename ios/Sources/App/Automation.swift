@@ -165,6 +165,15 @@ enum Automation {
             let maxX = max(0, terminal.contentSize.width - terminal.bounds.width)
             terminal.setContentOffset(CGPoint(x: min(max(0, CGFloat(x.doubleValue)), maxX),
                                               y: terminal.contentOffset.y), animated: false)
+        case "layout":
+            // As the menu's Fit to Phone / Mac Layout would.
+            guard let layout = TerminalLayout(rawValue: string("mode")) else { break }
+            UserDefaults.standard.set(layout.rawValue, forKey: TerminalLayout.defaultsKey)
+            terminal?.preferredLayout = layout
+        case "font":
+            // As a pinch in the fit layout would.
+            guard let size = command["size"] as? NSNumber else { break }
+            terminal?.setFitFontSize(CGFloat(size.doubleValue))
         case "view":
             chat?.mode = AgentChatModel.Mode(rawValue: string("mode"))
         case "agent-send":
@@ -215,9 +224,42 @@ enum Automation {
             "offset": frame.scrollbar.offset,
         ]
         if let cursor = frame.cursor { screen["cursor"] = [cursor.x, cursor.y - frame.rowsAbove] }
+        screen["layout"] = view.shownLayout.rawValue
+        if view.shownLayout == .fit, let layout = view.fit.layout {
+            // The rewrapped rows: the lines they hold (the source's lines,
+            // unchanged), the rows on screen, and the cursor among them.
+            let height = view.fit.metrics.height
+            // Every row any part of which is visible.
+            let top = Int(floor(view.contentOffset.y / max(height, 1))) - view.fit.placement.rowsAbove
+            let bottom = Int(ceil((view.contentOffset.y + view.bounds.height) / max(height, 1)))
+                - view.fit.placement.rowsAbove
+            let shown = layout.slice(from: top, to: bottom)
+            var fit: [String: Any] = [
+                "cols": view.fit.cols, "fontSize": Double(view.fit.metrics.size),
+                "lines": layout.frame.logicalLines, "rows": layout.frame.rows.count,
+                "shown": shown.rows.map(Self.rowText), "firstShown": max(0, top),
+                "reachesEnd": layout.reachesEnd, "startsMidLine": layout.startsMidLine,
+                "canvasRight": Double(view.canvas.frame.maxX), "width": Double(view.bounds.width),
+                "contentWidth": Double(view.contentSize.width),
+            ]
+            if let screenTop = layout.screenTop { fit["screenTopShown"] = screenTop - max(0, top) }
+            if let cursor = layout.frame.cursor {
+                let row = layout.frame.rows[cursor.y]
+                fit["cursor"] = [cursor.x, cursor.y - max(0, top)]
+                fit["cursorLine"] = Self.rowText(row)
+            }
+            screen["fit"] = fit
+        }
         state["screen"] = screen
         lastCols = frame.cols
         writeState()
+    }
+
+    private static func rowText(_ row: [ScreenFrame.Cell]) -> String {
+        var line = ""
+        for cell in row where cell.width != 0 { line += cell.text.isEmpty ? " " : cell.text }
+        while line.last == " " { line.removeLast() }
+        return line
     }
 
     static func writeState() {

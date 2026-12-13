@@ -3,38 +3,64 @@ import PigeonPhone
 import PigeonReplica
 import UIKit
 
+/// How a mirrored tab is laid out on the phone.
+enum TerminalLayout: String, CaseIterable {
+    /// The primary screen's lines rewrapped to the phone's width, at a
+    /// size the user picks (pinch).
+    case fit
+    /// The Mac's grid as it is, fitted to the width (pinch to zoom in,
+    /// then pan).
+    case grid
+
+    static let defaultsKey = "terminalLayout"
+
+    static var preferred: TerminalLayout {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(TerminalLayout.init) ?? .fit
+    }
+}
+
 /// One mirrored Mac tab: draws its replica, scrolls its scrollback, and
 /// types into it.
 ///
 /// The Mac's grid is the truth: the phone never resizes the Mac's
-/// terminal. The grid is drawn at a font size that fits its width (pinch
-/// to zoom in, then pan). Vertically the scroll view spans the whole
-/// scrollback; the replica's own viewport (local, the Mac's doesn't move)
-/// follows the visible part, and rows above it come from overscan when the
-/// phone has room for more rows than the Mac. At the bottom it follows new
-/// output.
+/// terminal. It shows it one of two ways (TerminalLayout):
+///
+/// - fit (TerminalView+Fit): the primary screen's lines rewrapped to the
+///   phone's width (PhoneLayout), so shell output reads like it was
+///   printed for the phone.
+/// - grid (TerminalView+Grid): the Mac's grid cell for cell.
+///
+/// The alternate screen (vim, htop, less) is always the grid: programs
+/// lay it out for the Mac's size, and rewrapping would scramble it.
+///
+/// Either way the replica's viewport is local (the Mac's doesn't move):
+/// scrolling moves it, and at the bottom the view follows new output.
 final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UITextInputTraits {
     let session: MacSession
     let tabID: String
     private(set) var stream: UInt32?
 
-    private let canvas = TerminalCanvas()
+    let canvas = TerminalCanvas()
     private let keyboardBar = KeyboardBar()
-    private var metrics = CellMetrics(size: 10)
-    private var zoom: CGFloat = 1
-    private var screen = ScreenFrame.empty
+
+    /// The user's choice; the alternate screen overrides it.
+    var preferredLayout = TerminalLayout.preferred {
+        didSet { if preferredLayout != oldValue { refresh = true } }
+    }
+    /// What is on screen now.
+    private(set) var shownLayout = TerminalLayout.preferred
+
+    var grid = GridState()
+    var fit = FitState()
+
     private var screenVersion = -1
-    private var follow = true
     private var holding = false
     /// Something besides new frames needs a fresh frame: a scroll, a
     /// relayout, a zoom.
-    private var refresh = true
-    private var wantedRow: Int?
-    private var settingOffset = false
+    var refresh = true
+    /// Offsets set by the view itself (not a drag) aren't scrolls.
+    var settingOffset = false
     private var displayLink: CADisplayLink?
-    private var pinchStart: (zoom: CGFloat, point: CGPoint, anchor: CGPoint)?
-
-    static let maxFontSize: CGFloat = 30
 
     init(session: MacSession, tabID: String) {
         self.session = session
@@ -81,118 +107,91 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
 
     // MARK: Frames
 
-    private var visibleRows: Int {
-        guard metrics.height > 0 else { return 0 }
-        return Int(ceil(bounds.height / metrics.height))
+    /// Rows of `height` that the visible area spans (a partial one counts).
+    func visibleRows(of height: CGFloat) -> Int {
+        guard height > 0 else { return 0 }
+        return Int(ceil(bounds.height / height))
     }
+
+    var maxOffsetY: CGFloat { max(0, contentSize.height - bounds.height) }
+    var maxOffsetX: CGFloat { max(0, contentSize.width - bounds.width) }
 
     private func tick() {
         guard let stream else { return }
         let arrived = session.frames.take(stream)
         guard arrived || refresh || holding else { return }
-        let forced = refresh
+        var forced = refresh
         refresh = false
-        let visible = visibleRows
-        let wanted = wantedRow
-        let follow = follow
-        var next: (ScreenFrame, Int)?
+        let preferred = preferredLayout
+        var next: (frame: ScreenFrame, version: Int, layout: TerminalLayout)?
         session.connection.withStream(stream) { stream in
             guard let replica = stream.replica else { return }
-            let viewport = replica.scrollbar.length
-            stream.screen.overscanAbove = max(0, visible - viewport) + 1
-            if follow {
-                replica.scrollToBottom()
-            } else if let wanted {
-                replica.scroll(toRow: wanted)
+            let layout: TerminalLayout = replica.isAlternateScreen ? .grid : preferred
+            switch layout {
+            case .grid: prepareGridCapture(stream.screen, replica: replica)
+            case .fit: prepareFitCapture(stream.screen, replica: replica)
             }
             stream.screen.update(from: replica)
-            next = (stream.screen.frame, stream.screen.version)
+            next = (stream.screen.frame, stream.screen.version, layout)
             holding = stream.screen.isHolding
         }
-        wantedRow = nil
-        guard let (frame, version) = next, version != screenVersion || forced else { return }
-        screenVersion = version
-        show(frame)
-        Automation.terminalDrew(self, frame: frame)
-    }
-
-    private func show(_ frame: ScreenFrame) {
-        let reshaped = frame.cols != screen.cols
-        screen = frame
-        if reshaped || metrics.size == 0 { fitFont() }
-        layoutGrid()
-        revealCursorColumn()
-        canvas.show(frame, metrics: metrics)
-    }
-
-    /// The font size that fits the grid's width, times the zoom.
-    private func fitFont() {
-        guard screen.cols > 0, bounds.width > 0 else { return }
-        let fit = bounds.width / (CGFloat(screen.cols) * CellMetrics.widthPerPoint)
-        let size = min(Self.maxFontSize, max(fit, fit * zoom))
-        if abs(size - metrics.size) > 0.01 { metrics = CellMetrics(size: size) }
-    }
-
-    private func layoutGrid() {
-        guard screen.cols > 0 else { return }
-        let width = CGFloat(screen.cols) * metrics.width
-        let total = max(screen.scrollbar.total, screen.rows.count - screen.rowsAbove)
-        let height = CGFloat(total) * metrics.height
-        settingOffset = true
-        defer { settingOffset = false }
-        contentSize = CGSize(width: width, height: height)
-        let top = CGFloat(screen.scrollbar.offset - screen.rowsAbove) * metrics.height
-        canvas.frame = CGRect(x: 0, y: top, width: width, height: CGFloat(screen.rows.count) * metrics.height)
-        if follow { scrollToBottomEdge() }
-    }
-
-    private var maxOffsetY: CGFloat { max(0, contentSize.height - bounds.height) }
-
-    private func scrollToBottomEdge() {
-        let target = CGPoint(x: contentOffset.x, y: maxOffsetY)
-        if contentOffset != target { contentOffset = target }
+        guard let next else { return }
+        if next.layout != shownLayout {
+            // Into a program's screen or back out: start at the live end.
+            shownLayout = next.layout
+            grid.follow = true
+            fit.following = true
+            refresh = true
+            forced = true
+        }
+        guard next.version != screenVersion || forced else { return }
+        screenVersion = next.version
+        backgroundColor = UIColor(next.frame.background)
+        switch shownLayout {
+        case .grid: showGrid(next.frame)
+        case .fit: showFit(next.frame)
+        }
+        Automation.terminalDrew(self, frame: next.frame)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = metrics.size
-        fitFont()
-        if metrics.size != size || canvas.frame.width == 0 {
-            layoutGrid()
-            refresh = true
-        } else if follow, !isTracking, !isDecelerating {
-            settingOffset = true
-            scrollToBottomEdge()
-            settingOffset = false
+        switch shownLayout {
+        case .grid: layoutGridSubviews()
+        case .fit: layoutFitSubviews()
         }
-        if visibleRows > screen.rows.count { refresh = true }
     }
 
     // MARK: Scrolling
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard !settingOffset, metrics.height > 0, screen.cols > 0 else { return }
-        follow = contentOffset.y >= maxOffsetY - metrics.height / 2
-        if !follow {
-            // Put the replica's viewport so it (plus overscan above)
-            // covers what's visible.
-            let viewport = screen.scrollbar.length
-            let top = Int(floor(contentOffset.y / metrics.height))
-            wantedRow = max(0, min(top + max(0, visibleRows - viewport), screen.scrollbar.total - viewport))
+        guard !settingOffset else { return }
+        switch shownLayout {
+        case .grid: gridDidScroll()
+        case .fit: fitDidScroll()
         }
-        refresh = true
     }
 
-    /// The scrollback row at the top of the visible area, and whether the
-    /// view follows new output.
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        grid.revealUntil = 0
+    }
+
+    /// The row at the top of the visible area (scrollback rows in the
+    /// grid, rewrapped rows when fitted), and whether the view follows
+    /// new output.
     var scrollPosition: (topRow: Int, following: Bool) {
-        (metrics.height > 0 ? Int((contentOffset.y / metrics.height).rounded()) : 0, follow)
+        switch shownLayout {
+        case .grid: return (grid.metrics.height > 0 ? Int((contentOffset.y / grid.metrics.height).rounded()) : 0, grid.follow)
+        case .fit: return (fit.metrics.height > 0 ? Int((contentOffset.y / fit.metrics.height).rounded()) : 0, fit.following)
+        }
     }
 
-    /// Scrolls so scrollback row `row` is at the top, as a drag would.
+    /// Scrolls so row `row` (as in `scrollPosition`) is at the top, as a
+    /// drag would.
     func scroll(toTopRow row: Int) {
-        guard metrics.height > 0 else { return }
-        let y = max(0, min(CGFloat(row) * metrics.height, maxOffsetY))
+        let height = shownLayout == .grid ? grid.metrics.height : fit.metrics.height
+        guard height > 0 else { return }
+        let y = max(0, min(CGFloat(row) * height, maxOffsetY))
         setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
     }
 
@@ -202,68 +201,9 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     }
 
     @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
-        switch pinch.state {
-        case .began:
-            let point = pinch.location(in: self)
-            pinchStart = (zoom, point, CGPoint(x: point.x / max(contentSize.width, 1),
-                                               y: point.y / max(contentSize.height, 1)))
-        case .changed:
-            guard let start = pinchStart else { return }
-            // Keep the content under the fingers where it was.
-            let finger = pinch.location(in: self)
-            zoom(to: start.zoom * pinch.scale, keeping: start.anchor,
-                 at: CGPoint(x: finger.x - contentOffset.x, y: finger.y - contentOffset.y))
-        default:
-            pinchStart = nil
-        }
-    }
-
-    /// Zooms to `level` (1 = the grid fits the width), with the content
-    /// point at `anchor` (fractions of the content size) placed at `point`
-    /// on screen. The pinch gesture and automation both come here.
-    func zoom(to level: CGFloat, keeping anchor: CGPoint, at point: CGPoint) {
-        guard screen.cols > 0, bounds.width > 0 else { return }
-        let fit = bounds.width / (CGFloat(screen.cols) * CellMetrics.widthPerPoint)
-        zoom = max(1, min(level, Self.maxFontSize / max(fit, 1)))
-        fitFont()
-        layoutGrid()
-        let anchored = CGPoint(x: anchor.x * contentSize.width, y: anchor.y * contentSize.height)
-        contentOffset = CGPoint(x: max(0, min(anchored.x - point.x, maxOffsetX)),
-                                y: max(0, min(anchored.y - point.y, maxOffsetY)))
-        canvas.show(screen, metrics: metrics)
-        refresh = true
-    }
-
-    /// The zoom level, and the visible part of the content (for automation).
-    var zoomState: (level: CGFloat, fontSize: CGFloat, contentWidth: CGFloat, visible: CGRect) {
-        (zoom, metrics.size, contentSize.width, CGRect(origin: contentOffset, size: bounds.size))
-    }
-
-    private var maxOffsetX: CGFloat { max(0, contentSize.width - bounds.width) }
-
-    /// For a while after input, frames bring the cursor's column into view
-    /// when zoomed in: typing shows where it goes. A while, not one frame:
-    /// the echo that moves the cursor arrives a round trip later, after
-    /// frames that still show it where it was. Dragging cancels it.
-    private var revealUntil: CFTimeInterval = 0
-    static let revealWindow: CFTimeInterval = 2
-
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        revealUntil = 0
-    }
-
-    private func revealCursorColumn() {
-        guard CACurrentMediaTime() < revealUntil, let cursor = screen.cursor, maxOffsetX > 0 else { return }
-        let left = CGFloat(cursor.x) * metrics.width
-        let margin = metrics.width * 4
-        var x = contentOffset.x
-        if left < x + margin { x = left - margin }
-        if left + metrics.width > x + bounds.width - margin { x = left + metrics.width - bounds.width + margin }
-        x = max(0, min(x, maxOffsetX))
-        if x != contentOffset.x {
-            settingOffset = true
-            contentOffset.x = x
-            settingOffset = false
+        switch shownLayout {
+        case .grid: gridPinched(pinch)
+        case .fit: fitPinched(pinch)
         }
     }
 
@@ -344,9 +284,15 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
 
     /// Typing shows what it does: back to the live screen.
     private func jumpToBottom() {
-        revealUntil = CACurrentMediaTime() + Self.revealWindow
-        guard !follow else { return }
-        follow = true
+        grid.revealUntil = CACurrentMediaTime() + GridState.revealWindow
+        switch shownLayout {
+        case .grid:
+            guard !grid.follow else { return }
+            grid.follow = true
+        case .fit:
+            guard !fit.following else { return }
+            fit.following = true
+        }
         refresh = true
     }
 

@@ -8,6 +8,7 @@ struct TerminalScreen: View {
     let tabID: String
     @EnvironmentObject private var model: AppModel
     @StateObject private var chat: AgentChatModel
+    @AppStorage(TerminalLayout.defaultsKey) private var layout = TerminalLayout.fit.rawValue
 
     init(session: MacSession, tabID: String) {
         self.session = session
@@ -57,6 +58,14 @@ struct TerminalScreen: View {
                             }
                         }
                         Divider()
+                        if chat.shownMode(agentTab: isAgentTab) == .terminal {
+                            Picker("Layout", selection: $layout) {
+                                Label("Fit to Phone", systemImage: "text.alignleft")
+                                    .tag(TerminalLayout.fit.rawValue)
+                                Label("Mac Layout", systemImage: "squareshape.split.3x3")
+                                    .tag(TerminalLayout.grid.rawValue)
+                            }
+                        }
                         Button("Show on Mac", systemImage: "macwindow") {
                             session.send(.select(tab: tabID))
                         }
@@ -100,7 +109,8 @@ extension TerminalScreen {
         case .chat:
             AgentChatView(chat: chat) { chat.mode = .terminal }
         case .terminal:
-            TerminalRepresentable(session: session, tabID: tabID)
+            TerminalRepresentable(session: session, tabID: tabID,
+                                  layout: TerminalLayout(rawValue: layout) ?? .fit)
                 .id(tabID)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .background(Color.black)
@@ -111,6 +121,7 @@ extension TerminalScreen {
 struct TerminalRepresentable: UIViewRepresentable {
     let session: MacSession
     let tabID: String
+    let layout: TerminalLayout
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(session: session, tabID: tabID)
@@ -119,7 +130,9 @@ struct TerminalRepresentable: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: TerminalView, context: Context) {}
+    func updateUIView(_ view: TerminalView, context: Context) {
+        view.preferredLayout = layout
+    }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {
         view.detach()

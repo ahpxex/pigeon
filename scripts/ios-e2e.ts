@@ -12,10 +12,16 @@
 //   below it, not over it; the bar's ctrl latches for the next key and
 //   is used up by it;
 // - typing from the app: text, Return, paste, ctrl-C;
-// - scrollback: scrolled up, the rows drawn are the Mac's rows there;
-//   back at the bottom it follows output again;
-// - zoom: wider than the screen, a sideways pan holds, output, scrollback
-//   and the cursor's column while typing all still right;
+// - fitted to the phone (the default): lines rewrapped to its width, a
+//   long line whole, nothing past the right edge, the prompt on the last
+//   row; a bigger font rewraps narrower; scrolled up, output arriving
+//   below doesn't move what is shown, and back at the end it follows; a
+//   program's own screen (smcup) shows as the Mac's grid, and the fitted
+//   view comes back after it;
+// - the Mac's layout (grid): scrolled up, the rows drawn are the Mac's
+//   rows there; back at the bottom it follows output again; zoom: wider
+//   than the screen, a sideways pan holds, output, scrollback and the
+//   cursor's column while typing all still right;
 // - a coding agent's tab (the stand-in agent, real hooks) opens as a
 //   chat: a message written there is typed into the agent; its prompt,
 //   working state and final reply show up; a tool approval and a
@@ -265,7 +271,79 @@ try {
   await app.send({ command: "type", text: "echo latched-$((8*8))\n" });
   check("ctrl + c from the bar interrupts the Mac's program", await until(async () => /^latched-64$/m.test(await macScreen())));
 
-  // Scrollback.
+  // Fitted to the phone.
+  const fitted = async () => (await app.screen()).fit ?? {};
+  check("a tab opens fitted to the phone", (await app.screen()).layout === "fit", (await app.screen()).layout);
+  await run("clear");
+  const longLine = "long-" + "x".repeat(150) + "-end";
+  await run(`printf 'long-%s-end\\n' "$(printf 'x%.0s' $(seq 150))"`);
+  let f: any = {};
+  check("a line longer than the phone reads whole", await until(async () =>
+    (f = await fitted()).lines?.includes(longLine)), JSON.stringify(f.lines?.slice(-4)));
+  const macCols = (await app.screen()).cols;
+  check("rewrapped narrower than the Mac's grid, nothing past the right edge",
+    f.cols < macCols && f.canvasRight <= f.width + 0.5 && Math.abs(f.contentWidth - f.width) < 0.5
+      && f.shown.every((row: string) => row.length <= f.cols),
+    JSON.stringify({ cols: f.cols, macCols, canvasRight: f.canvasRight, width: f.width, contentWidth: f.contentWidth }));
+  check("its rows are the line in pieces of the phone's width",
+    f.shown.filter((row: string) => /^(long-)?x+(-end)?$/.test(row)).length === Math.ceil(longLine.length / f.cols),
+    JSON.stringify(f.shown));
+  check("after clear the Mac's screen starts at the top, the prompt on its last row",
+    f.reachesEnd && f.screenTopShown === 0 && f.cursor?.[1] === f.shown.length - 1, JSON.stringify(f));
+  await app.send({ command: "font", size: 20 });
+  let bigger: any = {};
+  check("a bigger font rewraps the same lines narrower", await until(async () =>
+    (bigger = await fitted()).fontSize === 20 && bigger.cols < f.cols && bigger.lines?.includes(longLine)
+      && bigger.shown.every((row: string) => row.length <= bigger.cols)),
+    JSON.stringify({ before: f.cols, after: bigger.cols, fontSize: bigger.fontSize }));
+  await app.send({ command: "font", size: 13 });
+  await until(async () => (await fitted()).fontSize === 13);
+  // For looking at: everyday output, fitted and as the Mac's grid.
+  await run(`clear; git --no-pager -C ${process.cwd()} log --oneline -8; ls -la ${process.cwd()}/scripts | head -12; echo shots-$((7*7))`);
+  await until(async () => /^shots-49$/m.test(await macScreen()));
+  await sleep(800);
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-fit.png`.nothrow().quiet();
+  await app.send({ command: "layout", mode: "grid" });
+  await until(async () => (await app.screen()).layout === "grid");
+  await sleep(800);
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-grid.png`.nothrow().quiet();
+  await app.send({ command: "layout", mode: "fit" });
+  await until(async () => (await app.screen()).layout === "fit");
+  await run("clear; seq 1 300");
+  check("a full screen ends with the prompt on the last row", await until(async () => {
+    f = await fitted();
+    return f.shown?.includes("300") && f.cursor?.[1] === f.shown.length - 1 && f.shown.length > 20;
+  }), JSON.stringify({ shown: f.shown?.slice(-3), cursor: f.cursor, rows: f.shown?.length }));
+  await app.send({ command: "scroll", row: 40 });
+  let scrolledUp: any = {};
+  check("scrolled up it stops following", await until(async () => {
+    const state = await app.state();
+    scrolledUp = state?.screen?.fit;
+    return state?.terminal?.topRow === 40 && state?.terminal?.following === false && scrolledUp?.shown?.length > 0;
+  }), JSON.stringify(scrolledUp?.shown?.slice(0, 3)));
+  await sleep(500);
+  const heldRows = JSON.stringify((await fitted()).shown);
+  await run("seq 1000 1060");
+  await until(async () => /^1060$/m.test(await macScreen()));
+  await sleep(1000);
+  check("output arriving below doesn't move what is shown", JSON.stringify((await fitted()).shown) === heldRows
+    && (await app.state())?.terminal?.following === false,
+    `before: ${heldRows.slice(0, 120)} after: ${JSON.stringify((await fitted()).shown).slice(0, 120)}`);
+  await app.send({ command: "scroll" });
+  check("back at the end it follows and shows the new output", await until(async () => {
+    const state = await app.state();
+    return state?.terminal?.following === true && state?.screen?.fit?.shown?.includes("1060");
+  }));
+  await run("tput smcup; echo in-program; sleep 3; tput rmcup");
+  check("a program's own screen shows as the Mac's grid", await until(async () => {
+    const screen = await app.screen();
+    return screen.layout === "grid" && /in-program/.test(screen.text ?? "");
+  }));
+  check("and the fitted view comes back after it", await until(async () => (await app.screen()).layout === "fit", 8000));
+
+  // The Mac's layout (the grid): scrollback.
+  await app.send({ command: "layout", mode: "grid" });
+  check("Mac Layout shows the grid", await until(async () => (await app.screen()).layout === "grid"));
   await run("clear; seq 1 300");
   check("output fills the scrollback", await until(async () => /^300$/m.test((await app.screen()).text ?? "")));
   await app.send({ command: "scroll", row: 100 });
@@ -327,6 +405,8 @@ try {
     const t = await zoomed();
     return Math.abs(t.contentWidth - t.visibleWidth) < 1 && t.visibleX === 0;
   }), JSON.stringify(await zoomed()));
+  await app.send({ command: "layout", mode: "fit" });
+  check("Fit to Phone is back", await until(async () => (await app.screen()).layout === "fit"));
 
   // A coding agent's tab, as a chat.
   agentTab = (await driver("POST", "/tabs/new")).id;
