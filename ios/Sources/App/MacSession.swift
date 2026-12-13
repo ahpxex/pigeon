@@ -62,6 +62,8 @@ final class MacSession: ObservableObject, Identifiable {
     private var wantConnected = false
     private var connectTask: Task<Void, Never>?
     private var failures = 0
+    /// Tasks waiting for the connection to come up (see untilConnected).
+    private var connectedWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     static func hello() -> Link.Hello {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -134,6 +136,7 @@ final class MacSession: ObservableObject, Identifiable {
                 failures = 0
                 status = .connected
                 tabs = connection.tabs
+                connectionIsUp()
                 return
             } catch SecureChannel.Failure.refused(let reason) {
                 status = .refused(reason)
@@ -151,6 +154,7 @@ final class MacSession: ObservableObject, Identifiable {
         switch event {
         case .connected:
             status = .connected
+            connectionIsUp()
         case .tabs(let list):
             tabs = list
         case .error(let text):
@@ -170,17 +174,57 @@ final class MacSession: ObservableObject, Identifiable {
 
     // MARK: Tabs
 
-    /// The stream mirroring `tab`, attaching it first if needed.
+    /// The stream mirroring `tab`, attaching it first if needed. Not
+    /// connected yet (the app has just started, the link is coming back),
+    /// it attaches once the connection is up: failing then would leave the
+    /// terminal blank for good, while what is typed in it still reached
+    /// the Mac. Nil when the Mac won't (the tab is gone), or when the
+    /// asking task is cancelled (the view went away).
     func stream(for tab: String) async -> UInt32? {
         if let id = streamForTab[tab], connection.streamIDs.contains(id) { return id }
-        do {
-            let id = try await connection.attach(tab: tab)
-            streamForTab[tab] = id
-            return id
-        } catch {
-            notice = MacConnection.describe(error)
-            return nil
+        while !Task.isCancelled {
+            guard connection.isConnected else {
+                await untilConnected()
+                continue
+            }
+            do {
+                let id = try await connection.attach(tab: tab)
+                guard !Task.isCancelled else {
+                    try? await connection.detach(stream: id)
+                    return nil
+                }
+                streamForTab[tab] = id
+                return id
+            } catch {
+                // The link dropped on the way: again once it is back.
+                if !connection.isConnected { continue }
+                notice = MacConnection.describe(error)
+                return nil
+            }
         }
+        return nil
+    }
+
+    /// Returns once the connection is up, or the waiting task is cancelled.
+    private func untilConnected() async {
+        let key = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if connection.isConnected || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    connectedWaiters[key] = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.connectedWaiters.removeValue(forKey: key)?.resume() }
+        }
+    }
+
+    private func connectionIsUp() {
+        let waiters = connectedWaiters.values
+        connectedWaiters = [:]
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Stop mirroring `tab` (the screen showing it went away).

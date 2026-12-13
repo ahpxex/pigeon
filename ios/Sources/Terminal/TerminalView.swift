@@ -47,6 +47,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     let session: MacSession
     let tabID: String
     private(set) var stream: UInt32?
+    private var attaching: Task<Void, Never>?
 
     let canvas = TerminalCanvas()
     private let keyboardBar = KeyboardBar()
@@ -106,8 +107,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     // MARK: Lifecycle
 
     func attach() {
-        Task { @MainActor in
-            stream = await session.stream(for: tabID)
+        attaching = Task { @MainActor in
+            let stream = await session.stream(for: tabID)
+            guard !Task.isCancelled else { return }
+            self.stream = stream
             refresh = true
         }
         let link = CADisplayLink(target: DisplayTarget(self), selector: #selector(DisplayTarget.tick))
@@ -116,6 +119,9 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     }
 
     func detach() {
+        // Still waiting for the Mac: it lets go of a stream it gets after this.
+        attaching?.cancel()
+        attaching = nil
         displayLink?.invalidate()
         displayLink = nil
         session.release(tab: tabID)
