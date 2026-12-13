@@ -1,4 +1,5 @@
 import Foundation
+import PigeonText
 
 /// Tool approvals routed through Pigeon. A coding agent's PermissionRequest
 /// hook (Claude Code, Codex) posts to the agent server's /permission and

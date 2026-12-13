@@ -1,3 +1,4 @@
+import PigeonText
 import SwiftUI
 
 /// Claude Code wants to leave plan mode: the plan, rendered as a document,
@@ -68,92 +69,5 @@ struct PlanCard: View {
             }
             .controlSize(.small)
         }
-    }
-}
-
-/// Markdown blocks as SwiftUI text: headings, lists, code, quotes,
-/// tables (as written, monospaced) and paragraphs with inline markup.
-struct MarkdownDocument: View {
-    let blocks: [MarkdownBlock]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(blocks.indices, id: \.self) { index in
-                block(blocks[index])
-            }
-        }
-        .textSelection(.enabled)
-    }
-
-    @ViewBuilder
-    private func block(_ block: MarkdownBlock) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            inline(text)
-                .font(.system(size: level == 1 ? 16 : level == 2 ? 14 : 13, weight: .bold))
-                .padding(.top, level <= 2 ? 4 : 2)
-        case .listItem(let depth, let marker, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(marker)
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 14, alignment: .trailing)
-                inline(text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.system(size: 12))
-            .padding(.leading, CGFloat(depth) * 16)
-        case .code(let code), .table(let code):
-            Text(code)
-                .font(.system(size: 11, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 5).fill(.primary.opacity(0.06)))
-        case .quote(let text):
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 1).fill(.secondary.opacity(0.5)).frame(width: 3)
-                inline(text).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .font(.system(size: 12))
-        case .paragraph(let text):
-            inline(text)
-                .font(.system(size: 12))
-                .fixedSize(horizontal: false, vertical: true)
-        case .rule:
-            Divider()
-        }
-    }
-
-    /// Emphasis and `code`; the text as written when it isn't valid
-    /// inline Markdown. This is something to approve, so nothing may hide
-    /// behind a label: links and images aren't clickable and show their
-    /// target after the text (an image would otherwise show only its alt
-    /// text). Inline HTML stays literal text in this parser.
-    private func inline(_ text: String) -> Text {
-        guard var attributed = try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        else { return Text(text) }
-        let links = attributed.runs[\.link].compactMap { url, range in
-            url.map { (range, $0.absoluteString) }
-        }
-        for (range, target) in links.reversed() {
-            attributed[range].link = nil
-            attributed.insert(Self.target(target), at: range.upperBound)
-        }
-        let images = attributed.runs[\.imageURL].compactMap { url, range in
-            url.map { (range, "image: " + $0.absoluteString) }
-        }
-        for (range, target) in images.reversed() {
-            attributed[range].imageURL = nil
-            attributed.insert(Self.target(target), at: range.upperBound)
-        }
-        return Text(attributed)
-    }
-
-    private static func target(_ url: String) -> AttributedString {
-        var shown = AttributedString(" (\(VisibleText.oneLine(url)))")
-        shown.foregroundColor = .secondary
-        return shown
     }
 }

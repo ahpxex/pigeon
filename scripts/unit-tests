@@ -14,14 +14,17 @@ Sources/Pigeon/Agent/ActivityHooks.swift
 Sources/Pigeon/Agent/ActivityHookScripts.swift
 Sources/Pigeon/Agent/HookConfigFiles.swift
 Sources/Pigeon/App/UserFiles.swift
-Sources/Pigeon/Remote/VisibleText.swift
 Sources/Pigeon/Remote/InteractiveRequests.swift
-Sources/Pigeon/Workspace/Approval/MarkdownBlocks.swift
 "
 
 cd "$ROOT"
 # /usr/bin/swiftc = Xcode's toolchain (see scripts/eval for why not PATH's).
+# PigeonText (VisibleText, Markdown) is a module of the PigeonLink package
+# that the sources import: built first, as a static library.
+/usr/bin/swiftc -parse-as-library -emit-library -static -module-name PigeonText \
+    -emit-module -emit-module-path "$OUT/PigeonText.swiftmodule" \
+    -o "$OUT/libPigeonText.a" Packages/PigeonLink/Sources/PigeonText/*.swift
 # shellcheck disable=SC2086
-/usr/bin/swiftc -module-name PigeonUnitTests -o "$OUT/run" \
+/usr/bin/swiftc -module-name PigeonUnitTests -I "$OUT" -L "$OUT" -lPigeonText -o "$OUT/run" \
     $SOURCES tests/unit/*.swift
 exec "$OUT/run" "$@"

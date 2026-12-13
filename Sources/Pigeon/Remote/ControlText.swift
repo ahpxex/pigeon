@@ -1,4 +1,5 @@
 import Foundation
+import PigeonText
 
 /// Rendering for the `pigeon` CLI (ControlCommands): help, session and
 /// event text, and the --json shapes.

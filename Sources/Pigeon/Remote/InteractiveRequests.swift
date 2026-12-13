@@ -1,4 +1,5 @@
 import Foundation
+import PigeonText
 
 // Claude Code tools whose permission request *is* the user interaction:
 // AskUserQuestion (multiple-choice questions) and ExitPlanMode (approve a

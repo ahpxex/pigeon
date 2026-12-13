@@ -1,4 +1,5 @@
 import Foundation
+import PigeonText
 
 /// The `pigeon` CLI's commands (see RemoteControl). Output is plain text
 /// written for whoever runs the CLI — often an LLM agent — so every

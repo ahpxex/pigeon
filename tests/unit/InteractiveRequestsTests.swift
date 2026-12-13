@@ -1,4 +1,5 @@
 import Foundation
+import PigeonText
 
 /// Claude Code's AskUserQuestion / ExitPlanMode as Pigeon shows and
 /// answers them, and the plan's Markdown structure.
@@ -156,46 +157,5 @@ func interactiveRequestsTests(_ t: Harness) {
         t.check(prompts?.allowedPrompts?.contains("run tests") == true, "allowedPrompts not kept")
         t.check(prompts?.text.contains("run tests") == true, "allowedPrompts not shown: \(prompts?.text ?? "nil")")
         t.equal(PlanReview.parse(json(#"{"plan": "x", "allowedPrompts": []}"#))?.allowedPrompts, nil)
-    }
-
-    t.test("markdown blocks") {
-        let blocks = MarkdownBlock.parse("""
-            # Plan: hello
-            Intro line one
-            continues here.
-
-            ## Steps
-            1. Create `hello.txt`
-               with **Green**
-            2) Print it
-              - nested
-            * bullet
-
-            ```sh
-            cat hello.txt
-            # not a heading
-            ```
-            > quoted
-            > more
-            | a | b |
-            |---|---|
-            ---
-            #hashtag stays text
-            """)
-        t.equal(blocks, [
-            .heading(level: 1, text: "Plan: hello"),
-            .paragraph("Intro line one continues here."),
-            .heading(level: 2, text: "Steps"),
-            .listItem(depth: 0, marker: "1.", text: "Create `hello.txt` with **Green**"),
-            .listItem(depth: 0, marker: "2.", text: "Print it"),
-            .listItem(depth: 1, marker: "•", text: "nested"),
-            .listItem(depth: 0, marker: "•", text: "bullet"),
-            .code("cat hello.txt\n# not a heading"),
-            .quote("quoted more"),
-            .table("| a | b |\n|---|---|"),
-            .rule,
-            .paragraph("#hashtag stays text"),
-        ])
-        t.equal(MarkdownBlock.parse("```\nunclosed\nfence"), [.code("unclosed\nfence")])
     }
 }

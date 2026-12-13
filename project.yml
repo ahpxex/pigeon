@@ -59,6 +59,11 @@ targets:
       - package: Sparkle
       # The iPhone link: Settings → iPhone, Sources/Pigeon/Mobile.
       - package: PigeonLink
+        product: PigeonLink
+      # Agent/model text shown safely (VisibleText, Markdown), shared with
+      # the iPhone app.
+      - package: PigeonLink
+        product: PigeonText
     info:
       path: Sources/Pigeon/Info.plist
       properties:

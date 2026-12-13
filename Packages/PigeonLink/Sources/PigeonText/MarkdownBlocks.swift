@@ -6,7 +6,7 @@ import Foundation
 /// AttributedString to interpret. Nothing is dropped: a line this parser
 /// doesn't recognize is part of a paragraph, and tables are shown as
 /// written in a monospaced block.
-enum MarkdownBlock: Equatable {
+public enum MarkdownBlock: Equatable, Sendable {
     case heading(level: Int, text: String)
     /// `marker` is "•" for bullets, or the item's own number ("3.").
     case listItem(depth: Int, marker: String, text: String)
@@ -16,7 +16,7 @@ enum MarkdownBlock: Equatable {
     case paragraph(String)
     case rule
 
-    static func parse(_ markdown: String) -> [MarkdownBlock] {
+    public static func parse(_ markdown: String) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         var quote: [String] = []
