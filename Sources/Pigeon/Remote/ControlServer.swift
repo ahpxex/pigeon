@@ -293,6 +293,29 @@ enum ProcessAncestry {
         return false
     }
 
+    struct Ancestor: Equatable {
+        let pid: pid_t
+        let group: pid_t
+        let name: String
+    }
+
+    /// `pid` and its parents, nearest first, up to the app or launchd
+    /// (neither included), or up to a process that has exited.
+    /// `insideApp`: the walk ended at the app — `pid` runs in a Pigeon tab.
+    static func chain(of pid: pid_t, app: pid_t) -> (ancestors: [Ancestor], insideApp: Bool) {
+        var result: [Ancestor] = []
+        var current = pid
+        for _ in 0..<64 {
+            if current == app { return (result, true) }
+            guard current > 1, let process = info(of: current) else { break }
+            result.append(Ancestor(pid: current, group: process.kp_eproc.e_pgid, name: name(of: current) ?? "?"))
+            let parent = process.kp_eproc.e_ppid
+            guard parent != current else { break }
+            current = parent
+        }
+        return (result, false)
+    }
+
     /// Where a caller runs relative to this app's process tree.
     enum Origin {
         /// The chain of parents reaches launchd without passing the app.

@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// Applies coding-agent activity hooks to terminal tabs. Hooks are the
 /// only source of truth for the sidebar spinner: terminal input, viewport
@@ -7,6 +8,10 @@ import AppKit
 @MainActor
 final class TabActivityMonitor {
     static let shared = TabActivityMonitor()
+    /// Every hook event and what it did to the tab, so a spinner that is
+    /// off while an agent works can be traced to the event that turned it
+    /// off (`/usr/bin/log stream --predicate 'category == "activity"'`).
+    private static let log = Logger(subsystem: "dev.ahpx.pigeon", category: "activity")
 
     struct Activity {
         /// The most recent accepted hook event for this tab.
@@ -26,6 +31,11 @@ final class TabActivityMonitor {
         /// continues the running conversation from a new one.
         fileprivate var agentSessionID: String?
         fileprivate var agentGroup: pid_t?
+        /// The tab's agent: the process that ran its hooks (see
+        /// `agentProcess(in:source:)`). Another agent it runs — Codex
+        /// through a plugin, `claude -p` from a tool — inherits the tab's
+        /// environment and reports here too; its events are not the tab's.
+        fileprivate var agentProcess: pid_t?
 
         fileprivate var accumulatedWorkSeconds: TimeInterval = 0
         fileprivate var busyStartedAt: Date?
@@ -85,15 +95,42 @@ final class TabActivityMonitor {
         let now = Date()
         var activity = activities[tab.id] ?? Activity()
         let wasBusy = activity.isBusy || tab.isBusy
-        let outline = AgentOutlineStore.outline(for: surfaceID)
         let foreground = tab.surfaceView.foregroundProcessGroup
+        // The reporter is still running (it waits for this answer), so its
+        // parents can be read.
+        let (chain, insideApp) = reporter.map { ProcessAncestry.chain(of: $0, app: getpid()) } ?? ([], false)
+        // Only a process in a Pigeon tab can be the tab's agent; a reporter
+        // outside (the variables copied elsewhere) says nothing about it.
+        let agent = insideApp ? Self.agentProcess(in: chain, source: source) : nil
+        // An agent the tab's agent started (its process is among the
+        // reporter's parents): its sessions, prompts and stops are its own,
+        // and must not stop the spinner, end the conversation or show up in
+        // the tab's history while the tab's agent works on.
+        if let agent, let owner = activity.agentProcess, agent != owner,
+           chain.contains(where: { $0.pid == owner }) {
+            Self.log.info("""
+                \(event, privacy: .public) from \(source ?? "?", privacy: .public) \
+                (\(report.hostEvent ?? "-", privacy: .public)) session \(report.sessionID ?? "-", privacy: .public) \
+                tab \(tab.id.uuidString.prefix(8), privacy: .public): ignored, from agent \(agent, privacy: .public) \
+                run by the tab's agent \(owner, privacy: .public)
+                """)
+            return true
+        }
+        let outline = AgentOutlineStore.outline(for: surfaceID)
         // Same conversation in the same process: a SessionStart after a
         // compaction, not a new session. A resumed conversation in a new
-        // process (different group) is a new session — that is when a
-        // dead process's stale busy state must be cleared.
+        // process is a new session — that is when a dead process's stale
+        // busy state must be cleared. (Without a reporter pid — an older
+        // reporter script — the foreground group stands in for the process.)
+        let sameProcess = if let agent, let owner = activity.agentProcess {
+            agent == owner
+        } else {
+            foreground != nil && foreground == activity.agentGroup
+        }
         let continuesSession = event == "ping"
             && report.sessionID != nil && report.sessionID == activity.agentSessionID
-            && foreground != nil && foreground == activity.agentGroup
+            && sameProcess
+        if let agent { activity.agentProcess = agent }
         if let id = report.sessionID {
             activity.agentSessionID = id
             activity.agentGroup = foreground
@@ -146,6 +183,19 @@ final class TabActivityMonitor {
         }
 
         activities[tab.id] = activity
+        Self.log.info("""
+            \(event, privacy: .public) from \(source ?? "?", privacy: .public) \
+            (\(report.hostEvent ?? "-", privacy: .public)) session \(report.sessionID ?? "-", privacy: .public) \
+            reporter \(reporter.map { String($0) } ?? "-", privacy: .public) \
+            foreground \(foreground.map { String($0) } ?? "-", privacy: .public) \
+            tab \(tab.id.uuidString.prefix(8), privacy: .public): \
+            busy \(wasBusy, privacy: .public) → \(tab.isBusy, privacy: .public)\
+            \(continuesSession ? ", continues the session" : "", privacy: .public)\
+            \(report.selfStarted ? ", a turn the agent started" : "", privacy: .public) \
+            agent \(agent.map { String($0) } ?? "-", privacy: .public) \
+            chain \(chain.map { "\($0.pid)/\($0.name)" }.joined(separator: " < "), privacy: .public)\
+            \(insideApp ? "" : " (outside Pigeon)", privacy: .public)
+            """)
         AgentSessions.shared.record(
             report, surfaceID: surfaceID,
             foregroundGroup: foreground,
@@ -153,6 +203,19 @@ final class TabActivityMonitor {
             continuesSession: continuesSession)
         return true
     }
+
+    /// The agent process behind a hook report, from the reporter's parents
+    /// (nearest first). pi's extension reports its own pid. Claude Code and
+    /// Codex run the reporter script through a shell (bash -c, zsh -c,
+    /// the script's own sh), so the agent is the first process above it
+    /// that isn't one — measured: Claude Code 2.1.346 runs hooks with
+    /// bash, Codex 0.177 with zsh, each in a process group of its own.
+    static func agentProcess(in chain: [ProcessAncestry.Ancestor], source: String?) -> pid_t? {
+        if source == "pi" { return chain.first?.pid }
+        return chain.first { !shells.contains($0.name.hasPrefix("-") ? String($0.name.dropFirst()) : $0.name) }?.pid
+    }
+
+    private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"]
 
     func remove(tabID: UUID, surfaceID: String) {
         activities.removeValue(forKey: tabID)

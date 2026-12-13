@@ -101,12 +101,14 @@ const startStandIn = async (background = false) => {
 };
 
 /** Fire a hook from inside the stand-in agent — the reporter runs as its
- *  child with the tab's own environment, like a real host's hook. */
-const agentHook = (port: string, event: string, source: string, input: unknown) => {
+ *  child with the tab's own environment, like a real host's hook.
+ *  `nested`: from an agent the stand-in runs as a tool (`claude -p`). */
+const agentHook = (port: string, event: string, source: string, input: unknown,
+                   nested = false) => {
   const id = crypto.randomUUID();
   const output = fetch(`http://127.0.0.1:${port}/hook`, {
     method: "POST",
-    body: JSON.stringify({ event, source, input, id }),
+    body: JSON.stringify({ event, source, input, id, nested }),
   }).then((response) => response.text());
   const kill = () =>
     fetch(`http://127.0.0.1:${port}/kill`, { method: "POST", body: JSON.stringify({ id }) });
@@ -140,6 +142,10 @@ try {
   const agent = await startStandIn();
   const fire = (event: string, source: string, input: unknown) =>
     agentHook(agent.port, event, source, input);
+  const fireNested = (event: string, source: string, input: unknown) =>
+    agentHook(agent.port, event, source, input, true);
+  const mySession = async () =>
+    (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID);
   const myOutline = async () => (await driver("GET", "/outline/state"))[surface];
   const mySubmits = async () => (await driver("GET", "/titles/state")).tabs
     .find((t: any) => t.id === tabID)?.submitCount;
@@ -267,6 +273,53 @@ try {
     (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID)?.state === "idle"
       && (await pigeonJSON("events", "--since", String(beforeCompact), "--wait", "0")).events
         .some((e: any) => e.kind === "started"));
+
+  // An agent the tab's agent runs as a tool (Claude Code running
+  // `claude -p`, the Codex plugin running `codex exec`) inherits the
+  // tab's environment and reports its whole life into the same tab. None
+  // of it is the tab's: its Stop and SessionEnd mustn't end the outer
+  // turn, its prompt isn't the user's.
+  await fire("busy", "claude-code", {
+    hook_event_name: "UserPromptSubmit", prompt: "outer task", session_id: "conv-2",
+  }).output;
+  const beforeNested = (await pigeonJSON("events")).cursor;
+  const outlineBeforeNested = (await myOutline())?.entries;
+  for (const [event, input] of [
+    ["ping", { hook_event_name: "SessionStart", source: "startup" }],
+    ["busy", { hook_event_name: "UserPromptSubmit", prompt: "nested prompt" }],
+    ["idle", { hook_event_name: "Stop", last_assistant_message: "nested reply" }],
+    ["idle", { hook_event_name: "SessionEnd" }],
+  ] as const) {
+    await fireNested(event, "claude-code", { ...input, session_id: "nested-1" }).output;
+  }
+  check("a nested agent's Stop and SessionEnd leave the tab busy", (await tab())?.busy === true);
+  mine = await mySession();
+  check("…and its session working", mine?.state === "working", JSON.stringify(mine));
+  check("…and still messageable", mine?.can_send === true, JSON.stringify(mine));
+  const nestedEvents = (await pigeonJSON("events", "--since", String(beforeNested), "--wait", "0")).events;
+  check("a nested agent's hooks raise no events", nestedEvents.length === 0, JSON.stringify(nestedEvents));
+  const conversation = (await pigeonJSON("show", shortID)).exchanges;
+  check("its prompt and reply aren't the conversation's",
+    !JSON.stringify(conversation).includes("nested")
+      && conversation.at(-1)?.prompt === "outer task", JSON.stringify(conversation));
+  check("its prompt isn't in the tab's outline", (await myOutline())?.entries === outlineBeforeNested
+    && (await myOutline())?.last === "outer task", JSON.stringify(await myOutline()));
+  // A report from outside the tab (its variables copied elsewhere) says
+  // nothing about which process is the tab's agent. (Typing is refused
+  // after it — the reporter doesn't own the terminal — until the agent's
+  // own next hook.)
+  await hook("attention", "claude-code", {
+    hook_event_name: "Notification", notification_type: "idle_prompt", session_id: "conv-2",
+  }).output;
+  await fireNested("idle", "claude-code", { hook_event_name: "Stop", session_id: "nested-2" }).output;
+  check("after a report from outside the tab, a nested agent's still isn't the tab's",
+    (await tab())?.busy === true && (await mySession())?.state === "working");
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "outer reply", session_id: "conv-2",
+  }).output;
+  mine = await mySession();
+  check("the tab's own Stop still ends the turn", (await tab())?.busy === false
+    && mine?.state === "idle" && mine?.can_send === true, JSON.stringify(mine));
 
   // Claude Code starts a turn by itself when a background task finishes:
   // UserPromptSubmit with the notification as the prompt. The agent is

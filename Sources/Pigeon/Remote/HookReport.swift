@@ -33,6 +33,9 @@ struct HookReport {
     /// possibly mid-turn. (The host's own `source` field, which says
     /// "compact", is shadowed by the source the reporter splices in.)
     let sessionID: String?
+    /// The host's name for the hook that fired (Claude Code, Codex:
+    /// `hook_event_name`), for the activity log.
+    let hostEvent: String?
 
     static let events: Set<String> = ["busy", "idle", "ping", "attention"]
     private static let notificationEnvelope = "<task-notification>"
@@ -55,6 +58,7 @@ struct HookReport {
         ended = json["hook_event_name"] as? String == "SessionEnd"
             || json["ended"] as? Bool == true
         sessionID = Self.text(json["session_id"])
+        hostEvent = json["hook_event_name"] as? String
     }
 
     /// Convenience for callers that only have the core fields (driver).
@@ -69,6 +73,7 @@ struct HookReport {
         notificationType = nil
         ended = false
         sessionID = nil
+        hostEvent = nil
     }
 
     /// Claude Code notifications that do not mean "blocked on the user".
