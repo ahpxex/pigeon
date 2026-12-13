@@ -30,6 +30,13 @@ public struct PhoneLayout: Equatable, Sendable {
     /// The first row from the viewport's top source row (`rows.count`
     /// when the viewport's rows were all trimmed away as blank).
     public private(set) var anchor: Int
+    /// When the capture reaches the end: the first row from the top row
+    /// of the screen (the Mac's grid, scrolled to the bottom), or
+    /// `rows.count` when the screen is all blank. A view following the
+    /// output keeps this row on screen, as a terminal does: after `clear`
+    /// the prompt is at the top, not under the output `clear` moved into
+    /// the scrollback.
+    public private(set) var screenTop: Int?
     /// Scrollback rows above the first row, and below the last captured
     /// one: outside this layout, so only estimated (`placement`).
     public private(set) var sourceRowsAbove: Int
@@ -105,6 +112,8 @@ public struct PhoneLayout: Equatable, Sendable {
         self.sources = sources
         startsMidLine = midLine
         anchor = sources.firstIndex { $0 >= source.scrollbar.offset } ?? sources.count
+        let screenRow = source.scrollbar.total - source.scrollbar.length
+        screenTop = reachesEnd ? (sources.firstIndex { $0 >= screenRow } ?? sources.count) : nil
         sourceRowsAbove = top + start
         sourceRowsBelow = reachesEnd ? 0 : max(0, source.scrollbar.total - (top + source.rows.count))
     }
@@ -118,6 +127,11 @@ public struct PhoneLayout: Equatable, Sendable {
         public var rowsAbove: Int
         /// All rewrapped rows: above, the layout's, below (estimated).
         public var totalRows: Int
+
+        public init(rowsAbove: Int, totalRows: Int) {
+            self.rowsAbove = rowsAbove
+            self.totalRows = totalRows
+        }
     }
 
     public func placement(ratio: Double) -> Placement {
@@ -170,11 +184,12 @@ public struct PhoneLayout: Equatable, Sendable {
 
     // MARK: Drawing a part
 
-    /// Rows `range` (clamped) as a frame of their own, the cursor moved
-    /// along (nil outside it).
-    public func slice(_ range: Range<Int>) -> ScreenFrame {
-        let lower = max(0, min(range.lowerBound, frame.rows.count))
-        let upper = max(lower, min(range.upperBound, frame.rows.count))
+    /// Rows `start` up to `end` (clamped to the layout's: either may be
+    /// outside it, or `end` before `start`) as a frame of their own, the
+    /// cursor moved along (nil outside them).
+    public func slice(from start: Int, to end: Int) -> ScreenFrame {
+        let lower = max(0, min(start, frame.rows.count))
+        let upper = max(lower, min(end, frame.rows.count))
         var part = frame
         part.rows = Array(frame.rows[lower..<upper])
         part.wraps = Array(frame.wraps[lower..<upper])

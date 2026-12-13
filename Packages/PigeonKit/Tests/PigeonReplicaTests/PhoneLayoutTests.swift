@@ -95,6 +95,23 @@ final class PhoneLayoutTests: XCTestCase {
         XCTAssertEqual(layout.placement(ratio: layout.ratio).totalRows, 2)
     }
 
+    /// After `clear` the old output is scrollback above the screen; the
+    /// screen's top row is where a following view starts.
+    func testTheScreenTopIsKnownAtTheEnd() throws {
+        let replica = try ReplicaTerminal(cols: 20, rows: 5)
+        replica.write(Data((1...12).map { "old \($0)" }.joined(separator: "\r\n").utf8))
+        replica.write(Data("\r\n\u{1b}[H\u{1b}[2J$ ".utf8))
+        let layout = PhoneLayout(capture(replica, above: 10), columns: 12)
+        XCTAssertTrue(layout.reachesEnd)
+        let top = try XCTUnwrap(layout.screenTop)
+        XCTAssertEqual(Self.text(layout.frame.rows[top]), "$")
+        XCTAssertEqual(layout.frame.cursor?.y, top)
+        XCTAssertTrue(layout.frame.rows[..<top].contains { Self.text($0) == "old 8" })
+
+        replica.scroll(toRow: 2)
+        XCTAssertNil(PhoneLayout(capture(replica, above: 2, below: 1), columns: 12).screenTop)
+    }
+
     func testSomethingLowOnTheScreenIsKept() throws {
         let replica = try ReplicaTerminal(cols: 20, rows: 10)
         // A status line at the bottom, the cursor back at the top.
@@ -151,8 +168,12 @@ final class PhoneLayoutTests: XCTestCase {
         let replica = try ReplicaTerminal(cols: 20, rows: 10)
         replica.write(Data("a\r\nb\r\nc\r\n$ ".utf8))
         let layout = PhoneLayout(capture(replica), columns: 12)
-        XCTAssertEqual(layout.slice(2..<10).rows.map(Self.text), ["c", "$"])
-        XCTAssertEqual(layout.slice(2..<10).cursor?.y, 1)
-        XCTAssertNil(layout.slice(0..<2).cursor)
+        XCTAssertEqual(layout.slice(from: 2, to: 10).rows.map(Self.text), ["c", "$"])
+        XCTAssertEqual(layout.slice(from: 2, to: 10).cursor?.y, 1)
+        XCTAssertNil(layout.slice(from: 0, to: 2).cursor)
+        // Outside the layout, or backwards: nothing, not a trap.
+        XCTAssertEqual(layout.slice(from: -50, to: -40).rows.count, 0)
+        XCTAssertEqual(layout.slice(from: 9, to: 3).rows.count, 0)
+        XCTAssertEqual(layout.slice(from: -2, to: 1).rows.map(Self.text), ["a"])
     }
 }
