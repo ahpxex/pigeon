@@ -204,6 +204,19 @@ try {
   await phone.key(tab, "enter");
   check("pasted text arrives", await until(async () => /^pasted-16$/m.test(await screen(tab))));
 
+  // ESC [201~ would end a bracketed paste early and run the rest as keys.
+  await phone.ask("errors");
+  await phone.paste(tab, "echo harmless\u001b[201~\necho escaped-$((5*5))\n");
+  await sleep(500);
+  let pasteErrors = (await phone.ask("errors")).errors;
+  check("a paste with control characters is refused",
+    pasteErrors.some((e: string) => e.includes("U+001B")) && !/^escaped-25$/m.test(await screen(tab)),
+    JSON.stringify(pasteErrors));
+  await phone.paste(tab, "echo crlf-$((7*7))\r\n");
+  await phone.key(tab, "enter");
+  check("CRLF line endings paste as newlines", await until(async () => /^crlf-49$/m.test(await screen(tab))),
+    (await screen(tab)).slice(-200));
+
   await phone.key(tab, "w", 8);
   await sleep(300);
   const errors = (await phone.ask("errors")).errors;
@@ -211,22 +224,8 @@ try {
   check("…and the tab is still open", (await driver("GET", "/state")).tabs.some((t: any) => t.id === tab));
   await verify(phone, 1, "the replica followed all of it");
 
-  // MARK: Flow control
-  await phone.ask("ack 1.5");
-  await run("seq 1 2500000", tab);
-  await sleep(6000);
-  let stats = await phone.ask("stats 1");
-  check("a slow phone never has more than the window in flight",
-    stats.maxUnacked <= WINDOW + OUTPUT_CHUNK + 64, `max unacked ${stats.maxUnacked}`);
-  await phone.ask("ack 0");
-  await until(async () => /2500000/.test(await screen(tab)), 15000);
-  await sleep(1500);
-  result = await verify(phone, 1, "and converges once it catches up");
-  stats = await phone.ask("stats 1");
-  check("no frame arrived out of order", stats.failure === null, JSON.stringify(stats));
-
   // MARK: Resume
-  const before = await phone.ask("stats 1");
+  let before = await phone.ask("stats 1");
   await phone.ask("drop");
   await sleep(300);
   await run("echo while-away-$((3*3))", tab);
@@ -235,9 +234,29 @@ try {
   check("a dropped connection resumes its stream",
     result.ok === true && result.resumed?.includes(1), JSON.stringify(result));
   await verify(phone, 1, "the resumed replica includes output from while it was away");
-  const after = await phone.ask("stats 1");
+  let after = await phone.ask("stats 1");
   check("…without a new snapshot", after.snapshots === before.snapshots,
     `${before.snapshots} → ${after.snapshots}`);
+
+  // MARK: Flow control
+  await phone.ask("ack 1.5");
+  await run("seq 1 2500000", tab);
+  await sleep(3000);
+  // The phone lost its copy mid-flood: a new snapshot, numbered on.
+  await phone.ask("resync 1");
+  await sleep(3000);
+  let stats = await phone.ask("stats 1");
+  check("a slow phone never has more than the window in flight",
+    stats.maxUnacked <= WINDOW + OUTPUT_CHUNK + 64, `max unacked ${stats.maxUnacked}`);
+  await phone.ask("ack 0");
+  await until(async () => /2500000/.test(await screen(tab)), 15000);
+  await sleep(1500);
+  result = await verify(phone, 1, "and converges once it catches up");
+  stats = await phone.ask("stats 1");
+  check("no frame arrived out of order or with a gap, resync included", stats.failure === null, JSON.stringify(stats));
+  await run("echo after-the-flood", tab);
+  await sleep(500);
+  await verify(phone, 1, "output after a flood past the scrollback limit");
 
   // MARK: Tabs
   const other: string = (await driver("POST", "/tabs/new")).id;
