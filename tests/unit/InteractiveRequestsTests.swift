@@ -151,6 +151,11 @@ func interactiveRequestsTests(_ t: Harness) {
         t.check(empty != nil && empty?.markdown == nil, "empty input")
         t.check(PlanReview.parse(json(#"{"plan": 3}"#)) == nil, "non-string plan parsed")
         t.check(PlanReview.parse(json(#"{"plan": "x", "mode": "acceptEdits"}"#)) == nil, "unknown field parsed")
+        // Echoed back on approval, so shown — not skipped as "ignored".
+        let prompts = PlanReview.parse(json(#"{"plan": "x", "allowedPrompts": [{"tool": "Bash", "prompt": "run tests"}]}"#))
+        t.check(prompts?.allowedPrompts?.contains("run tests") == true, "allowedPrompts not kept")
+        t.check(prompts?.text.contains("run tests") == true, "allowedPrompts not shown: \(prompts?.text ?? "nil")")
+        t.equal(PlanReview.parse(json(#"{"plan": "x", "allowedPrompts": []}"#))?.allowedPrompts, nil)
     }
 
     t.test("markdown blocks") {
