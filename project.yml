@@ -31,8 +31,8 @@ packages:
     exactVersion: 2.10.1
   # The phone link (Noise channel, messages, pairing codes), shared with
   # the iPhone app.
-  PigeonKit:
-    path: Packages/PigeonKit
+  PigeonLink:
+    path: Packages/PigeonLink
 
 targets:
   Pigeon:
@@ -58,8 +58,7 @@ targets:
       # In-app self-update (non-App-Store): appcast + EdDSA signatures.
       - package: Sparkle
       # The iPhone link: Settings → iPhone, Sources/Pigeon/Mobile.
-      - package: PigeonKit
-        product: PigeonLink
+      - package: PigeonLink
     info:
       path: Sources/Pigeon/Info.plist
       properties:

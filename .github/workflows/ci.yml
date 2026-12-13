@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: vendor
-          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.env', 'patches/**', 'scripts/setup.sh', 'scripts/fetch-ghostty-deps.sh', 'scripts/build-ghostty.sh') }}
+          key: vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/toolchain.env', 'patches/**', 'scripts/setup.sh', 'scripts/fetch-ghostty-deps.sh', 'scripts/build-ghostty.sh', 'scripts/build-ghostty-vt.sh') }}
 
       - name: Build libghostty + deps, generate project
         run: scripts/setup.sh
@@ -46,3 +46,8 @@ jobs:
 
       - name: Unit tests
         run: scripts/unit-tests
+
+      # The iPhone link protocol: Noise against the cacophony vectors,
+      # framing, the secure channel. Pure Swift, no GUI.
+      - name: Link protocol tests
+        run: /usr/bin/swift test --package-path Packages/PigeonLink
