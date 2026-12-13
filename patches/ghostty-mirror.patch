@@ -1,0 +1,265 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 8df3c7d..9b74433 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -529,6 +529,20 @@ typedef struct {
+   uint32_t cell_height_px;
+ } ghostty_surface_size_s;
+ 
++// Pigeon: the terminal's ordered change feed, for mirroring it elsewhere.
++// See termio.Termio.Mirror (src/termio/Termio.zig) for the contract: the
++// callback runs with the terminal locked and must only copy and return.
++typedef enum {
++  GHOSTTY_MIRROR_OUTPUT = 0,    // pty bytes, as parsed
++  GHOSTTY_MIRROR_RESIZE = 1,    // cols u16, rows u16, cell w/h px u32 (LE)
++  GHOSTTY_MIRROR_RESYNC = 2,    // changed without pty bytes: re-snapshot
++  GHOSTTY_MIRROR_SNAPSHOT = 3,  // complete snapshot cut at this point
++} ghostty_mirror_event_e;
++typedef void (*ghostty_mirror_cb)(void*,
++                                  ghostty_mirror_event_e,
++                                  const uint8_t*,
++                                  size_t);
++
+ // Config types
+ 
+ // config.Path
+@@ -1192,6 +1206,10 @@ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
+ GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
+ GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_grid_origin(ghostty_surface_t, double*, double*);
++GHOSTTY_API void ghostty_surface_mirror_set(ghostty_surface_t,
++                                            ghostty_mirror_cb,
++                                            void*);
++GHOSTTY_API int ghostty_surface_mirror_snapshot(ghostty_surface_t);
+ GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
+ GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_color_scheme(ghostty_surface_t,
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..e42c935 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -5054,6 +5054,8 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool
+             self.renderer_state.mutex.lockUncancelable(global.io());
+             defer self.renderer_state.mutex.unlock(global.io());
+             self.renderer_state.terminal.fullReset();
++            // Pigeon: a reset made here never passes through the pty.
++            self.io.mirrorEventLocked(.resync, &.{});
+         },
+ 
+         .start_search => {
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index d523866..ca74952 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -15,6 +15,7 @@ const global = @import("../global.zig");
+ const input = @import("../input.zig");
+ const internal_os = @import("../os/main.zig");
+ const renderer = @import("../renderer.zig");
++const termio = @import("../termio.zig");
+ const terminal = @import("../terminal/main.zig");
+ const CoreApp = @import("../App.zig");
+ const CoreInspector = @import("../inspector/main.zig").Inspector;
+@@ -2032,6 +2033,32 @@ pub const CAPI = struct {
+         y.* = @as(f64, @floatFromInt(padding.top)) / scale.y;
+     }
+ 
++    /// Pigeon: set (callback non-null) or clear the terminal mirror. See
++    /// termio.Termio.Mirror for the callback contract.
++    export fn ghostty_surface_mirror_set(
++        surface: *Surface,
++        callback: ?*const fn (?*anyopaque, termio.Termio.MirrorEvent, [*]const u8, usize) callconv(.c) void,
++        userdata: ?*anyopaque,
++    ) void {
++        surface.core_surface.io.setMirror(if (callback) |cb| .{
++            .callback = cb,
++            .userdata = userdata,
++        } else null);
++    }
++
++    /// Pigeon: deliver a complete snapshot through the mirror callback, in
++    /// order with every other event. Returns 0 on success, 1 if no mirror
++    /// is set, 2 if the stream is inside an unfinished sequence too long to
++    /// keep (retry later), 3 on any other failure.
++    export fn ghostty_surface_mirror_snapshot(surface: *Surface) c_int {
++        surface.core_surface.io.mirrorSnapshot() catch |err| return switch (err) {
++            error.NoMirror => 1,
++            error.ContinuationUnavailable => 2,
++            error.OutOfMemory, error.SnapshotFailed => 3,
++        };
++        return 0;
++    }
++
+     /// Returns the PID of the foreground process for the surface PTY.
+     export fn ghostty_surface_foreground_pid(surface: *Surface) u64 {
+         return surface.core_surface.getProcessInfo(.foreground_pid) orelse 0;
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 49bd6e0..86a85aa 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -73,6 +73,100 @@ last_cursor_reset: ?std.Io.Timestamp = null,
+ /// to keep track of any state or if its already been freed.
+ thread_enter_state: ?*ThreadEnterState = null,
+ 
++/// Pigeon: an observer that mirrors this terminal somewhere else (a phone).
++/// Read and written only with the renderer state mutex held. See
++/// `Mirror` for the contract.
++mirror: ?Mirror = null,
++
++/// Pigeon: the longest unfinished VT sequence the stream keeps for a
++/// snapshot's continuation. Longer ones (a huge OSC 52 or Kitty graphics
++/// chunk still arriving) make a snapshot unavailable until the stream is
++/// back at ground; the embedder retries.
++pub const mirror_continuation_max_bytes = 256 * 1024;
++
++/// Pigeon: everything that changes the terminal, in order, so a replica fed
++/// a snapshot and then these events stays identical.
++///
++/// The callback runs with the renderer state mutex held, on whichever
++/// thread made the change (usually the IO thread). It must only copy the
++/// data and return: no locking that can wait on the terminal, no I/O.
++pub const Mirror = struct {
++    callback: *const fn (
++        userdata: ?*anyopaque,
++        event: MirrorEvent,
++        data: [*]const u8,
++        len: usize,
++    ) callconv(.c) void,
++    userdata: ?*anyopaque,
++};
++
++/// Must match ghostty_mirror_event_e in ghostty.h.
++pub const MirrorEvent = enum(c_int) {
++    /// Bytes from the pty, exactly as parsed.
++    output = 0,
++    /// The grid was resized: cols u16, rows u16, cell width px u32,
++    /// cell height px u32, little endian.
++    resize = 1,
++    /// The terminal changed without pty bytes (config colors, clear
++    /// screen, reset, synchronized output timeout). A replica can't
++    /// reproduce that; it needs a new snapshot.
++    resync = 2,
++    /// A complete snapshot (ghostty snapshot format) taken at exactly
++    /// this point in the event order.
++    snapshot = 3,
++};
++
++/// Pigeon: report a change to the mirror. Renderer state mutex held.
++pub fn mirrorEventLocked(self: *Termio, event: MirrorEvent, data: []const u8) void {
++    const m = self.mirror orelse return;
++    m.callback(m.userdata, event, data.ptr, data.len);
++}
++
++/// Pigeon: set or clear the mirror.
++pub fn setMirror(self: *Termio, mirror: ?Mirror) void {
++    self.renderer_state.mutex.lockUncancelable(global.io());
++    defer self.renderer_state.mutex.unlock(global.io());
++    self.mirror = mirror;
++}
++
++pub const MirrorSnapshotError = error{
++    /// No mirror is set, so the snapshot would have nowhere to go.
++    NoMirror,
++    /// The stream is inside an unfinished sequence longer than
++    /// `mirror_continuation_max_bytes`. Try again later.
++    ContinuationUnavailable,
++    OutOfMemory,
++    SnapshotFailed,
++};
++
++/// Pigeon: encode a complete snapshot and deliver it as a `snapshot`
++/// event, under the same lock that orders every other event, so nothing
++/// is missed or repeated between the snapshot and what follows it.
++pub fn mirrorSnapshot(self: *Termio) MirrorSnapshotError!void {
++    self.renderer_state.mutex.lockUncancelable(global.io());
++    defer self.renderer_state.mutex.unlock(global.io());
++    if (self.mirror == null) return error.NoMirror;
++
++    var continuation: std.Io.Writer.Allocating = .init(self.alloc);
++    defer continuation.deinit();
++    self.terminal_stream.writeContinuation(&continuation.writer) catch |err| switch (err) {
++        error.ContinuationUnavailable => return error.ContinuationUnavailable,
++        error.ContinuationDisabled => return error.SnapshotFailed,
++        error.WriteFailed => return error.OutOfMemory,
++    };
++
++    var output: std.Io.Writer.Allocating = .init(self.alloc);
++    defer output.deinit();
++    const pending = continuation.written();
++    terminalpkg.snapshot.encode(self.alloc, &output.writer, &self.terminal, .{
++        .continuation = if (pending.len == 0) .ground else .{ .bytes = pending },
++    }) catch |err| {
++        log.warn("mirror snapshot failed err={}", .{err});
++        return error.SnapshotFailed;
++    };
++    self.mirrorEventLocked(.snapshot, output.written());
++}
++
+ /// The state we need to keep around only until we enter the IO
+ /// thread. Then we can throw it all away.
+ const ThreadEnterState = struct {
+@@ -346,6 +440,8 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+         .terminal_stream = .init(.{
+             .allocator = alloc,
+             .handler = handler,
++            // Pigeon: snapshots for mirroring need the unfinished sequence.
++            .continuation_max_bytes = mirror_continuation_max_bytes,
+         }),
+         .thread_enter_state = thread_enter_state,
+     };
+@@ -481,6 +577,10 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
+     self.terminal_stream.handler.changeConfig(&self.config);
+     td.backend.changeConfig(&self.config);
+ 
++    // Pigeon: colors and limits below change without pty bytes. Deferred
++    // so it runs after them, still inside the lock.
++    defer self.mirrorEventLocked(.resync, &.{});
++
+     // Update the configuration that we know about.
+     //
+     // Specific things we don't update:
+@@ -552,6 +652,16 @@ pub fn resize(
+             },
+         );
+ 
++        // Pigeon: replicas resize too, in order with the output.
++        if (self.mirror != null) {
++            var payload: [12]u8 = undefined;
++            std.mem.writeInt(u16, payload[0..2], grid_size.columns, .little);
++            std.mem.writeInt(u16, payload[2..4], grid_size.rows, .little);
++            std.mem.writeInt(u32, payload[4..8], self.size.cell.width, .little);
++            std.mem.writeInt(u32, payload[8..12], self.size.cell.height, .little);
++            self.mirrorEventLocked(.resize, &payload);
++        }
++
+         // If we have size reporting enabled we need to send a report.
+         if (self.terminal.modes.get(.in_band_size_reports)) {
+             try self.sizeReportLocked(td, .mode_2048);
+@@ -598,6 +708,7 @@ pub fn resetSynchronizedOutput(self: *Termio) void {
+     self.renderer_state.mutex.lockUncancelable(global.io());
+     defer self.renderer_state.mutex.unlock(global.io());
+     self.terminal.modes.set(.synchronized_output, false);
++    self.mirrorEventLocked(.resync, &.{});
+     self.renderer_wakeup.notify() catch {};
+ }
+ 
+@@ -607,6 +718,10 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
+         self.renderer_state.mutex.lockUncancelable(global.io());
+         defer self.renderer_state.mutex.unlock(global.io());
+ 
++        // Pigeon: runs last, still inside the lock.
++        defer if (self.terminal.screens.active_key != .alternate)
++            self.mirrorEventLocked(.resync, &.{});
++
+         // If we're on the alternate screen, we do not clear. Since this is an
+         // emulator-level screen clear, this messes up the running programs
+         // knowledge of where the cursor is and causes rendering issues. So,
+@@ -712,6 +827,9 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+ 
+ /// Process output from readdata but the lock is already held.
+ fn processOutputLocked(self: *Termio, buf: []const u8) void {
++    // Pigeon: the mirror sees exactly the bytes the stream parses.
++    self.mirrorEventLocked(.output, buf);
++
+     // Schedule a render. We can call this first because we have the lock.
+     self.terminal_stream.handler.queueRender() catch unreachable;
+ 
