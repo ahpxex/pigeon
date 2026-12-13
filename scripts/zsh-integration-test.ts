@@ -76,6 +76,9 @@ zle -N accept-line _t_wrap
 _t_preexec() { print -r -- "PREEXEC:$1" >> ${work}/preexec.log }
 preexec_functions+=(_t_preexec)
 source ${integration}
+# A precmd hook after ours (Ghostty's end-of-command mark is one).
+_t_precmd() { print -r -- PRECMD >> ${work}/precmd.log }
+precmd_functions+=(_t_precmd)
 `);
 
 let screen = "";
@@ -177,6 +180,10 @@ try {
     ["./no-such-script.sh", () => screen.includes("no such file or directory: ./no-such-script.sh")],
     ["gti", () => screen.includes("command not found: gti")],
     ["(print -r -- from-a-subshell)", () => screen.includes("\nfrom-a-subshell")],
+    ["greet-for-test() { print -r -- GREETED }", () => true],
+    ["greet-for-test", () => screen.includes("\nGREETED")],
+    ["%1", () => screen.includes("no such job")],
+    ["^nothing-like-this^other", () => screen.includes("substitution failed")],
   ];
   for (const [cmd, ran] of commands) {
     const n = asks.length;
@@ -219,14 +226,24 @@ try {
   }
 
   // --- Ctrl+C cancels ------------------------------------------------------
+  // The agent runs from a precmd hook, not as a job: Ctrl+Z must not stop
+  // curl (the shell would wait on it forever), Ctrl+C cancels.
   {
+    const precmds = () => readFileSync(join(work, "precmd.log"), "utf8").split("\n").length;
     const before = prompts();
+    const precmdsBefore = precmds();
     tty.write(SLOW + "\r");
     await until("first streamed line", () => screen.includes("first line"));
+    tty.write("\x1a");
+    await Bun.sleep(800);
+    check("Ctrl+Z while the answer streams does nothing", prompts() === before && aborted === 0);
     tty.write("\x03");
-    await until("prompt after Ctrl+C", () => prompts() > before, 3000);
+    const back = await until("prompt after Ctrl+C", () => prompts() > before, 3000).catch(() => false);
     await until("server saw the client go away", () => aborted > 0, 3000).catch(() => undefined);
-    check("Ctrl+C returns to the prompt and drops the connection", aborted > 0);
+    check("Ctrl+C returns to the prompt and drops the connection", !!back && aborted > 0);
+    // The interrupted precmd hook must not take the later ones down with
+    // it: Ghostty's end-of-command mark runs there.
+    check("later precmd hooks still run after Ctrl+C", precmds() > precmdsBefore);
     await enter("print -r -- still-alive");
     check("the shell works after Ctrl+C", screen.includes("\nstill-alive"));
   }
