@@ -69,6 +69,28 @@ final class ChannelTests: XCTestCase {
         XCTAssertThrowsError(try decoder.feed(Data([3]) + packedControl))
     }
 
+    /// Every truncation and a sweep of single-byte corruptions of a real
+    /// stream end in a result or an error, never a spin. Each case runs
+    /// with a deadline so a regression fails instead of hanging the run.
+    func testCorruptCompressionNeverSpins() throws {
+        var text = Data()
+        for i in 0..<20_000 { text.append(contentsOf: Array("line \(i) \u{1b}[32mok\u{1b}[0m\n".utf8)) }
+        let packed = try XCTUnwrap((text as NSData).compressed(using: .lzfse) as Data)
+        var inputs: [Data] = []
+        for cut in stride(from: 0, to: packed.count, by: max(1, packed.count / 200)) { inputs.append(packed.prefix(cut)) }
+        for index in stride(from: 0, to: packed.count, by: max(1, packed.count / 200)) {
+            for flip: UInt8 in [0x01, 0x80, 0xFF] {
+                var bad = packed; bad[index] ^= flip; inputs.append(bad)
+            }
+        }
+        let finished = expectation(description: "all inputs decoded or rejected")
+        DispatchQueue.global().async {
+            for input in inputs { _ = try? LinkCodec.decompress(input, limit: 64 << 20) }
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 20)
+    }
+
     let mac = Curve25519.KeyAgreement.PrivateKey()
     let phone = Curve25519.KeyAgreement.PrivateKey()
     let hello = Link.Hello(app: "test", device: "Test iPhone", ghostty: "1.4.0", snapshotFormat: 1)

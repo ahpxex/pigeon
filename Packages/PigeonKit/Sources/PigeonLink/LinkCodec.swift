@@ -120,15 +120,19 @@ public enum LinkCodec {
             while true {
                 stream.pointee.dst_ptr = buffer
                 stream.pointee.dst_size = chunk
+                let inputBefore = stream.pointee.src_size
                 let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
                 let produced = chunk - stream.pointee.dst_size
+                let consumed = inputBefore - stream.pointee.src_size
                 guard output.count + produced <= limit else { throw Failure.tooLarge }
                 output.append(buffer, count: produced)
                 switch status {
                 case COMPRESSION_STATUS_END: return output
                 case COMPRESSION_STATUS_OK:
-                    // No progress with input left means a truncated stream.
-                    if produced == 0 && stream.pointee.src_size == 0 { throw Failure.malformed("truncated compression") }
+                    // A step that neither reads nor writes will never
+                    // finish: truncated or corrupt input. Whatever input
+                    // is left, stop instead of spinning.
+                    if produced == 0 && consumed == 0 { throw Failure.malformed("truncated compression") }
                 default: throw Failure.malformed("bad compression")
                 }
             }
