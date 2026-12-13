@@ -33,9 +33,20 @@ let package = Package(
             name: "PigeonReplica",
             dependencies: ["GhosttyVt"]
         ),
+        // Test tooling for the Mac side (scripts/mirror-e2e.ts,
+        // scripts/mobile-e2e.ts): a reference follower through the dev
+        // instance's driver, and a stand-in phone.
+        .target(
+            name: "CheckSupport",
+            dependencies: ["PigeonReplica"]
+        ),
         .executableTarget(
             name: "mirror-check",
-            dependencies: ["PigeonReplica"]
+            dependencies: ["CheckSupport", "PigeonReplica"]
+        ),
+        .executableTarget(
+            name: "link-check",
+            dependencies: ["CheckSupport", "PigeonLink", "PigeonReplica"]
         ),
     ]
 )

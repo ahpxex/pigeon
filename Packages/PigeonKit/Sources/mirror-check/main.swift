@@ -1,4 +1,5 @@
 import Foundation
+import CheckSupport
 import PigeonReplica
 
 // Follows one tab of the dev Pigeon through the driver's /mirror routes and
@@ -24,101 +25,10 @@ let port: Int = {
     return port
 }()
 let tabID = arguments.count >= 3 ? arguments[2] : nil
-
-struct DriverError: Error { let message: String }
-
-func request(_ method: String, _ path: String, _ body: [String: Any]? = nil) throws -> [String: Any] {
-    var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
-    req.httpMethod = method
-    if let body { req.httpBody = try JSONSerialization.data(withJSONObject: body) }
-    req.timeoutInterval = 10
-    var result: Result<Data, Error> = .failure(DriverError(message: "no response"))
-    let done = DispatchSemaphore(value: 0)
-    URLSession.shared.dataTask(with: req) { data, response, error in
-        if let error { result = .failure(error) }
-        else if let data, let http = response as? HTTPURLResponse {
-            result = http.statusCode == 200
-                ? .success(data)
-                : .failure(DriverError(message: "\(path): \(http.statusCode) \(String(decoding: data, as: UTF8.self))"))
-        }
-        done.signal()
-    }.resume()
-    done.wait()
-    let data = try result.get()
-    return (try JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-}
-
-final class Follower {
-    let subscription: String
-    var replica: ReplicaTerminal?
-    var frames = 0, bytes = 0, resizes = 0, snapshots = 0
-    var closed = false
-
-    init(tab: String?) throws {
-        let response = try request("POST", "/mirror/subscribe", tab.map { ["id": $0] } ?? [:])
-        guard let token = response["subscription"] as? String else {
-            throw DriverError(message: "subscribe: \(response)")
-        }
-        subscription = token
-    }
-
-    /// Apply everything queued; returns how many frames there were.
-    @discardableResult
-    func poll() throws -> Int {
-        let response = try request("GET", "/mirror/frames?subscription=\(subscription)")
-        let list = response["frames"] as? [[String: Any]] ?? []
-        for frame in list {
-            frames += 1
-            switch frame["kind"] as? String {
-            case "snapshot":
-                let data = Data(base64Encoded: frame["data"] as? String ?? "") ?? Data()
-                replica = try ReplicaTerminal(snapshot: data)
-                snapshots += 1
-            case "output":
-                let data = Data(base64Encoded: frame["data"] as? String ?? "") ?? Data()
-                guard let replica else { throw DriverError(message: "output before any snapshot") }
-                replica.write(data)
-                bytes += data.count
-            case "resize":
-                guard let replica else { throw DriverError(message: "resize before any snapshot") }
-                try replica.resize(
-                    cols: UInt16(frame["cols"] as? Int ?? 0), rows: UInt16(frame["rows"] as? Int ?? 0),
-                    cellWidth: UInt32(frame["cellWidth"] as? Int ?? 0),
-                    cellHeight: UInt32(frame["cellHeight"] as? Int ?? 0))
-                resizes += 1
-            case "closed":
-                closed = true
-            default:
-                throw DriverError(message: "unknown frame \(frame)")
-            }
-        }
-        return list.count
-    }
-
-    func cancel() {
-        _ = try? request("POST", "/mirror/unsubscribe", ["subscription": subscription])
-    }
-}
-
-func emit(_ object: [String: Any]) {
-    let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
-    FileHandle.standardOutput.write(data + Data("\n".utf8))
-}
-
-/// First line where two texts differ, for a readable failure.
-func firstDifference(_ a: Data, _ b: Data) -> String {
-    let left = String(decoding: a, as: UTF8.self).components(separatedBy: "\n")
-    let right = String(decoding: b, as: UTF8.self).components(separatedBy: "\n")
-    for index in 0..<max(left.count, right.count) {
-        let l = index < left.count ? left[index] : "<none>"
-        let r = index < right.count ? right[index] : "<none>"
-        if l != r { return "line \(index + 1): replica \(l.debugDescription) vs fresh \(r.debugDescription)" }
-    }
-    return "same lines, different bytes"
-}
+let driver = Driver(port: port)
 
 do {
-    let follower = try Follower(tab: tabID)
+    let follower = try Follower(driver: driver, tab: tabID)
     defer { follower.cancel() }
 
     // Follow in the background; commands arrive on stdin.
@@ -159,30 +69,17 @@ do {
                 emit(["ok": false, "error": "no snapshot arrived"]); continue
             }
             do {
-                let fresh = try Follower(tab: tabID)
-                defer { fresh.cancel() }
-                var waited = 0
-                while fresh.replica == nil, waited < 100 {
-                    try fresh.poll(); Thread.sleep(forTimeInterval: 0.03); waited += 1
-                }
-                guard let reference = fresh.replica else {
-                    emit(["ok": false, "error": "fresh snapshot never arrived"]); continue
-                }
+                let reference = try Follower.freshReplica(driver: driver, tab: tabID)
                 // Anything the live follower got meanwhile means the two
                 // were cut at different points; retry rather than misjudge.
                 if try follower.poll() > 0 {
                     emit(["ok": false, "error": "terminal was not quiet"]); continue
                 }
-                let plainA = try replica.formatted(.plain), plainB = try reference.formatted(.plain)
-                let vtA = try replica.formatted(.vt), vtB = try reference.formatted(.vt)
-                var result: [String: Any] = [
-                    "ok": plainA == plainB && vtA == vtB,
-                    "frames": follower.frames, "bytes": follower.bytes,
-                    "resizes": follower.resizes, "snapshots": follower.snapshots,
-                    "plainEqual": plainA == plainB, "vtEqual": vtA == vtB,
-                ]
-                if plainA != plainB { result["diff"] = firstDifference(plainA, plainB) }
-                else if vtA != vtB { result["diff"] = firstDifference(vtA, vtB) }
+                var result = try compare(replica, reference)
+                result["frames"] = follower.frames
+                result["bytes"] = follower.bytes
+                result["resizes"] = follower.resizes
+                result["snapshots"] = follower.snapshots
                 emit(result)
             } catch {
                 emit(["ok": false, "error": "\(error)"])
