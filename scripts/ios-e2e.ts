@@ -368,11 +368,20 @@ try {
     const state = await app.state();
     scrolledUp = state?.screen?.fit;
     scrolledTerminal = state?.terminal;
-    // Not the row number: a place in the estimated scrollback is
-    // renumbered once the capture around it arrives (what is shown stays).
     return state?.terminal?.following === false && scrolledUp?.shown?.length > 0 && !scrolledUp.shown.includes("300");
   }), JSON.stringify({ shown: scrolledUp?.shown?.slice(0, 3), topRow: scrolledTerminal?.topRow,
                         following: scrolledTerminal?.following }));
+  // Row 40 is past the capture around the end: the jump lands on an
+  // estimate (blank for a frame) and the row number may change once the
+  // capture arrives. Within the capture, what a scroll lands on must stay
+  // when the next captures re-place it.
+  await sleep(800);
+  await app.send({ command: "scroll", by: -20 });
+  await sleep(800);
+  const landing = (await app.screen()) ?? {};
+  check("a scroll within the capture stays on the rows it landed on", landing.scrollLanded?.length > 0
+    && JSON.stringify(landing.fit?.shown) === JSON.stringify(landing.scrollLanded),
+    JSON.stringify({ landed: landing.scrollLanded?.slice(0, 3), shown: landing.fit?.shown?.slice(0, 3) }));
   await sleep(500);
   const heldRows = JSON.stringify((await fitted()).shown);
   await run("seq 1000 1060");

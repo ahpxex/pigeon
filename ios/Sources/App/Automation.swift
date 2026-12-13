@@ -46,6 +46,8 @@ import UIKit
 ///   scroll {row?, by?}            put scrollback row `row` at the top, move by
 ///                                 `by` rows (negative: up), or
 ///                                 back to the live screen without one
+///                                 (state: screen.scrollLanded, the fitted
+///                                 rows shown right then)
 ///   view   {mode}                 a tab's view: "chat" or "terminal"
 ///   agent-send {text}             write a message in the chat and send it
 ///   agent-interrupt               the chat's stop button
@@ -72,6 +74,7 @@ enum Automation {
     private static var lastCols = 0
     /// Where the keyboard (with its bar) starts, in window points; nil while hidden.
     private static var keyboardTop: CGFloat?
+    private static var scrollLanded: Any?
 
     private static var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -167,6 +170,10 @@ enum Automation {
             } else {
                 terminal?.scrollToLive()
             }
+            // What the scroll landed on, before any frame re-places it: a
+            // place in estimated scrollback is captured and re-anchored on
+            // the next frames, and what is shown must not change then.
+            scrollLanded = terminal.flatMap { fitReport($0)?["shown"] }
         case "zoom":
             // As a pinch would: the content under the point (fractions of
             // the visible area, default bottom left, where the prompt is)
@@ -296,6 +303,7 @@ enum Automation {
             if var screen = state["screen"] as? [String: Any] {
                 screen["layout"] = terminal.shownLayout.rawValue
                 screen["fit"] = fitReport(terminal)
+                screen["scrollLanded"] = scrollLanded
                 state["screen"] = screen
             }
             let position = terminal.scrollPosition
