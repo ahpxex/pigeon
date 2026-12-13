@@ -13,6 +13,9 @@ final class AgentSessions {
     static let shared = AgentSessions()
 
     struct Exchange {
+        /// Stable within the session (1, 2, 3…): exchanges are trimmed to
+        /// the last `maxExchanges`, so positions shift and can't name one.
+        let id: Int
         var prompt: String?
         var reply: String?
         let startedAt: Date
@@ -32,6 +35,16 @@ final class AgentSessions {
         /// Set while the agent is blocked on a question/dialog.
         var attention: String?
         var exchanges: [Exchange] = []
+        private var lastExchangeID = 0
+
+        init(source: String) { self.source = source }
+
+        mutating func append(prompt: String?, reply: String?, at date: Date, finished: Bool) {
+            lastExchangeID += 1
+            exchanges.append(Exchange(
+                id: lastExchangeID, prompt: prompt, reply: reply,
+                startedAt: date, finishedAt: finished ? date : nil))
+        }
     }
 
     enum State: String {
@@ -171,8 +184,8 @@ final class AgentSessions {
             if isNew { session.active = true }
             session.attention = nil
             if let prompt = report.prompt {
-                session.exchanges.append(Exchange(
-                    prompt: String(prompt.prefix(Self.maxPromptLength)), startedAt: now))
+                session.append(
+                    prompt: String(prompt.prefix(Self.maxPromptLength)), reply: nil, at: now, finished: false)
                 trim(&session)
                 sessions[surfaceID] = session
                 emit(.working, surfaceID: surfaceID, text: prompt)
@@ -187,8 +200,7 @@ final class AgentSessions {
                     session.exchanges[last].reply = reply
                     session.exchanges[last].finishedAt = now
                 } else {
-                    session.exchanges.append(Exchange(
-                        prompt: nil, reply: reply, startedAt: now, finishedAt: now))
+                    session.append(prompt: nil, reply: reply, at: now, finished: true)
                     trim(&session)
                 }
             } else if let last = session.exchanges.indices.last,

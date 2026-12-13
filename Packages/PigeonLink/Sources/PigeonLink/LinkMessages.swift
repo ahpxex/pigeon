@@ -151,12 +151,22 @@ public enum Link {
         case key(tab: String, key: Key)
         /// Make this tab the selected one on the Mac.
         case select(tab: String)
+        /// Follow a tab's coding-agent session (`Agent.Update`s), until
+        /// `unwatch` or the connection ends.
+        case watch(tab: String)
+        case unwatch(tab: String)
+        /// Act on an agent session; answered by `acted` with the same id.
+        case act(id: UInt32, action: Agent.Action)
 
         // Mac → phone
         case tabs([TabInfo])
         /// The Mac stopped this stream (tab closed, refused).
         case detached(stream: UInt32, reason: String)
         case error(String)
+        /// A watched tab's agent session: all of it first, then changes.
+        case agent(Agent.Update)
+        /// An `act` was done (`error` nil), or why it wasn't.
+        case acted(id: UInt32, error: String?)
     }
 
     // MARK: - Stream frames
@@ -189,7 +199,9 @@ public enum Link {
 // MARK: - Control JSON
 
 extension Link.Control: Codable {
-    private enum Keys: String, CodingKey { case t, stream, tab, seq, text, key, tabs, reason, message }
+    private enum Keys: String, CodingKey {
+        case t, stream, tab, seq, text, key, tabs, reason, message, id, action, update, error
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -206,6 +218,11 @@ extension Link.Control: Codable {
         case "tabs": self = .tabs(try c.decode([Link.TabInfo].self, forKey: .tabs))
         case "detached": self = .detached(stream: try c.decode(UInt32.self, forKey: .stream), reason: try c.decode(String.self, forKey: .reason))
         case "error": self = .error(try c.decode(String.self, forKey: .message))
+        case "watch": self = .watch(tab: try c.decode(String.self, forKey: .tab))
+        case "unwatch": self = .unwatch(tab: try c.decode(String.self, forKey: .tab))
+        case "act": self = .act(id: try c.decode(UInt32.self, forKey: .id), action: try c.decode(Link.Agent.Action.self, forKey: .action))
+        case "agent": self = .agent(try c.decode(Link.Agent.Update.self, forKey: .update))
+        case "acted": self = .acted(id: try c.decode(UInt32.self, forKey: .id), error: try c.decodeIfPresent(String.self, forKey: .error))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "unknown control \(other)")
         }
@@ -238,6 +255,16 @@ extension Link.Control: Codable {
             try c.encode("detached", forKey: .t); try c.encode(stream, forKey: .stream); try c.encode(reason, forKey: .reason)
         case .error(let message):
             try c.encode("error", forKey: .t); try c.encode(message, forKey: .message)
+        case .watch(let tab):
+            try c.encode("watch", forKey: .t); try c.encode(tab, forKey: .tab)
+        case .unwatch(let tab):
+            try c.encode("unwatch", forKey: .t); try c.encode(tab, forKey: .tab)
+        case .act(let id, let action):
+            try c.encode("act", forKey: .t); try c.encode(id, forKey: .id); try c.encode(action, forKey: .action)
+        case .agent(let update):
+            try c.encode("agent", forKey: .t); try c.encode(update, forKey: .update)
+        case .acted(let id, let error):
+            try c.encode("acted", forKey: .t); try c.encode(id, forKey: .id); try c.encodeIfPresent(error, forKey: .error)
         }
     }
 }

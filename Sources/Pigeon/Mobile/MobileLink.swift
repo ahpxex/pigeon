@@ -88,6 +88,8 @@ final class MobileLink: @unchecked Sendable {
     }
 
     final class Connection: @unchecked Sendable {
+        /// Names this connection's agent-session watches (MobileAgentFeed).
+        let id = UUID()
         let channel: SecureChannel
         fileprivate let signal: AsyncStream<Void>
         fileprivate let continuation: AsyncStream<Void>.Continuation
@@ -160,6 +162,8 @@ final class MobileLink: @unchecked Sendable {
         defer {
             sender.cancel()
             ended(connection)
+            let id = connection.id
+            Task { @MainActor in MobileAgentFeed.shared.unwatchAll(by: id) }
         }
         do {
             if let first, !(await handle(first, on: connection)) { return }
@@ -250,6 +254,20 @@ final class MobileLink: @unchecked Sendable {
         connection.controls.append(control)
         lock.unlock()
         connection.continuation.yield()
+    }
+
+    /// Queue a control for `connection` if it is still this phone's
+    /// connection; false once it was replaced or ended.
+    private func push(_ control: Link.Control, on connection: Connection) -> Bool {
+        lock.lock()
+        guard connection === self.connection else {
+            lock.unlock()
+            return false
+        }
+        connection.controls.append(control)
+        lock.unlock()
+        connection.continuation.yield()
+        return true
     }
 
     // MARK: - Sending
@@ -401,7 +419,25 @@ final class MobileLink: @unchecked Sendable {
                 guard let (manager, tab) = MobileTabFeed.owner(of: tab) else { return }
                 manager.select(tab)
             }
-        case .tabs, .detached, .error:
+        case .watch(let tab):
+            let id = connection.id
+            await MainActor.run {
+                MobileAgentFeed.shared.watch(tab: tab, by: id) { [weak self, weak connection] update in
+                    guard let self, let connection else { return false }
+                    return self.push(.agent(update), on: connection)
+                }
+            }
+        case .unwatch(let tab):
+            let id = connection.id
+            await MainActor.run { MobileAgentFeed.shared.unwatch(tab: tab, by: id) }
+        case .act(let id, let action):
+            // Not awaited here: a send waits for the agent to take the
+            // paste in, and the receive loop (acknowledgements) must not.
+            Task { @MainActor in
+                let error = await MobileAgentFeed.perform(action)
+                self.reply(.acted(id: id, error: error), on: connection)
+            }
+        case .tabs, .detached, .error, .agent, .acted:
             Self.log.error("phone sent a Mac-side control; closing")
             return false
         }
