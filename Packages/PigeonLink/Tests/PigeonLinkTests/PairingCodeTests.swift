@@ -15,6 +15,23 @@ final class PairingCodeTests: XCTestCase {
         XCTAssertEqual(parsed.macID.count, 32)
     }
 
+    func testCleanName() {
+        XCTAssertEqual(PairingCode.cleanName("破晓的 MacBook Pro"), "破晓的 MacBook Pro")
+        // Line breaks can't fake a second line; whitespace runs collapse.
+        XCTAssertEqual(PairingCode.cleanName("Mac\nA43C-C200\r\n\t x"), "Mac A43C-C200 x")
+        // Bidi overrides, zero-width and other invisible characters go.
+        XCTAssertEqual(PairingCode.cleanName("a\u{202E}b\u{200B}c\u{2028}d\u{E000}e\u{1B}f"), "abc def")
+        XCTAssertEqual(PairingCode.cleanName(nil), "Mac")
+        XCTAssertEqual(PairingCode.cleanName(" \u{200B}\n "), "Mac")
+        let long = PairingCode.cleanName(String(repeating: "x", count: 200))
+        XCTAssertEqual(long.count, PairingCode.maxNameLength)
+        XCTAssertTrue(long.hasSuffix("…"))
+        // Parsing cleans the name a link carries.
+        let code = PairingCode(macKey: Data(repeating: 1, count: 32), secret: Data(repeating: 2, count: 32),
+                               name: "Evil\nA43C-C200-5C7A-4F87-0A2F", lan: [])
+        XCTAssertEqual(try PairingCode(url: code.url).name, "Evil A43C-C200-5C7A-4F87-0A2F")
+    }
+
     func testFingerprint() {
         // The id is SHA-256 of the key; the fingerprint is its first 20 hex
         // digits, uppercased, in groups of four.

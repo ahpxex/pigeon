@@ -41,6 +41,37 @@ public struct PairingCode: Equatable, Sendable {
     /// (same name, different key) can be told apart.
     public var fingerprint: String { PairingCode.fingerprint(for: macKey) }
 
+    /// The name a code carries, made safe to show: anyone can write a
+    /// pigeon://pair link, and a name with line breaks, bidi overrides or
+    /// other invisible characters could fake a second line (a fingerprint,
+    /// say) or hide what it says. Drops control, format, separator,
+    /// private-use and unassigned characters, turns any whitespace into a
+    /// single space, and caps it at 64 characters; empty becomes "Mac".
+    public static func cleanName(_ raw: String?) -> String {
+        var scalars = String.UnicodeScalarView()
+        var space = false
+        for scalar in (raw ?? "").unicodeScalars {
+            if scalar.properties.isWhitespace {
+                space = !scalars.isEmpty
+                continue
+            }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator,
+                 .privateUse, .surrogate, .unassigned:
+                continue
+            default:
+                if space { scalars.append(" ") }
+                space = false
+                scalars.append(scalar)
+            }
+        }
+        let name = String(scalars)
+        if name.isEmpty { return "Mac" }
+        return name.count > maxNameLength ? String(name.prefix(maxNameLength - 1)) + "…" : name
+    }
+
+    public static let maxNameLength = 64
+
     public static func fingerprint(for key: Data) -> String {
         let hex = Array(macID(for: key).uppercased().prefix(20))
         return stride(from: 0, to: hex.count, by: 4).map { String(hex[$0..<$0 + 4]) }.joined(separator: "-")
@@ -82,7 +113,7 @@ public struct PairingCode: Equatable, Sendable {
         else { throw Problem.malformed("s") }
         let relay = value("relay").flatMap(URL.init(string:))
         if let relay, relay.scheme != "wss" { throw Problem.malformed("relay must be wss://") }
-        self.init(macKey: key, secret: secret, name: value("n") ?? "Mac",
+        self.init(macKey: key, secret: secret, name: PairingCode.cleanName(value("n")),
                   lan: value("lan")?.split(separator: ",").map(String.init) ?? [], relay: relay)
     }
 }
