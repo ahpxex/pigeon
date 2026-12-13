@@ -46,8 +46,9 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         [[ -n $line ]] || return 1
         # Shell syntax or an expansion first: ( subshell, { group, [[ test,
         # ! negation, redirections, $VAR, `cmd`, ~user, a quoted or escaped
-        # command name ('ls', \rm), ./script, ../x, -…
-        [[ $line == [\(\{\[\!\<\>\|\&\;\#\$\`\~\'\"\\=./-]* ]] && return 1
+        # command name ('ls', \rm), ./script, ../x, -…, %job (fg), ^old^new
+        # (quick history substitution).
+        [[ $line == [\(\{\[\!\<\>\|\&\;\#\$\`\~\'\"\\=./%^-]* ]] && return 1
         # (z) splits like the parser. Into an array: a one-word line
         # nested as ${${(z)line}[1]} collapses to a scalar and [1] would
         # be its first character ("docker-compose" → "d").
@@ -56,12 +57,14 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         [[ -n $first ]] || return 1
         # A path (zsh runs it or reports it itself) or a FOO=1 prefix.
         [[ $first == */* || $first == *=* ]] && return 1
+        # A function definition: name() { … }, also pasted over lines.
+        [[ $words[2] == '()' || ( $words[2] == '(' && $words[3] == ')' ) ]] && return 1
         # Commands, aliases, functions, builtins, reserved words.
         whence -w -- "$first" >/dev/null 2>&1 && return 1
         # Suffix aliases: with `alias -s md=vim`, "notes.md" opens it.
         [[ $first == ?*.?* ]] && (( ${+saliases[${first##*.}]} )) && return 1
         # auto_cd: a directory name is a cd.
-        (( autocd )) && [[ -d $first ]] && return 1
+        (( autocd )) && [[ -d ${(Q)first} ]] && return 1
         _pigeon_is_typo "$line" && return 1
         REPLY=$line
         return 0
@@ -143,7 +146,11 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         for hook in $preexec_functions; do
             (( $+functions[$hook] )) && "$hook" "$prompt" "$prompt" "$prompt"
         done
-        _pigeon_ask "$prompt"
+        # In a subshell: a foreground job killed by Ctrl+C makes zsh abort
+        # the rest of the precmd hooks, Ghostty's end-of-command and
+        # prompt marks among them (the shell would look busy until the
+        # next command). The subshell takes the interrupt and exits.
+        ( _pigeon_ask "$prompt" )
     }
 
     # Installed from the first precmd, after the user's plugins loaded,
@@ -205,6 +212,11 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         local line payload confirm_id display answer
         setopt localoptions no_notify no_monitor localtraps
         trap '_pigeon_stream_cleanup' EXIT INT TERM
+        # Ctrl+Z does nothing while the answer streams; Ctrl+C cancels.
+        # The agent runs from a precmd hook, not as a job, so there is
+        # nothing to suspend: a stopped curl would leave the shell waiting
+        # on it forever. An ignored signal stays ignored in the children.
+        trap '' TSTP
         _pigeon_spinner_start
         # The prompt goes in on stdin: as an argument, curl would read a
         # line starting with @ ("@config.json 是干嘛的") as a file to upload.
