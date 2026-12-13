@@ -14,6 +14,8 @@
 // - typing from the app: text, Return, paste, ctrl-C;
 // - scrollback: scrolled up, the rows drawn are the Mac's rows there;
 //   back at the bottom it follows output again;
+// - zoom: wider than the screen, a sideways pan holds, output, scrollback
+//   and the cursor's column while typing all still right;
 // - background and back with a tab open, and the Mac's iPhone switch off
 //   and on: the app reconnects and catches up;
 // - relaunching the app reconnects to the paired Mac without a code.
@@ -171,13 +173,15 @@ try {
   await app.launch();
 
   // Pairing: a link from outside only asks.
-  const { url } = await driver("POST", "/mobile/pair");
+  await driver("POST", "/mobile/pair");
+  const { url, fingerprint } = (await driver("GET", "/mobile/state")).pairing;
   const newDevices = async () =>
     ((await driver("GET", "/mobile/state")).devices ?? []).filter((d: any) => !knownDevices.has(d.id));
   await app.send({ command: "open-link", link: url });
   let offered = "";
-  check("an opened link asks first, naming the Mac and its fingerprint", await until(async () =>
-    /^confirm\(.+, [0-9A-F]{4}(-[0-9A-F]{4}){4}\)$/.test(offered = String((await app.state())?.pairing))), offered);
+  check("an opened link asks first, naming the Mac and the fingerprint the Mac shows", await until(async () =>
+    (offered = String((await app.state())?.pairing)).endsWith(`, ${fingerprint})`) && /^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/.test(fingerprint)),
+    `${offered} vs ${fingerprint}`);
   await sleep(1500);
   check("and pairs nothing before the answer", (await newDevices()).length === 0
     && (await app.state())?.macs?.length === 0);
@@ -276,6 +280,46 @@ try {
   }));
   await run("echo live-$((3*11))");
   check("and shows new output", await until(async () => /^live-33$/m.test((await app.screen()).text ?? "")));
+
+  // Zoomed in: wider than the screen, panning holds, and it still
+  // follows, scrolls and shows the cursor where typing goes.
+  const zoomed = async () => (await app.state())?.terminal ?? {};
+  const before = await zoomed();
+  await app.send({ command: "zoom", level: 3 });
+  let z: any = null;
+  check("zooming makes the text larger than the screen", await until(async () =>
+    (z = await zoomed()).fontSize > before.fontSize * 2.5 && z.contentWidth > z.visibleWidth * 2.5),
+    JSON.stringify({ before, z }));
+  await app.send({ command: "pan", x: 200 });
+  await run("echo zoomed-$((4*4))");
+  check("zoomed, new output still shows", await until(async () => /^zoomed-16$/m.test((await app.screen()).text ?? "")));
+  check("and a sideways pan holds through it", Math.abs((await zoomed()).visibleX - 200) < 1, JSON.stringify(await zoomed()));
+  await app.send({ command: "scroll", row: 60 });
+  let zs: any = null;
+  await until(async () => { const st = await app.state(); zs = st; return st?.terminal?.topRow === 60 && st?.screen?.atBottom === false; });
+  const zRows = (zs?.screen?.text ?? "").split("\n");
+  const zMac = (await macScreen()).split("\n").slice(zs?.screen?.offset, zs?.screen?.offset + zRows.length);
+  check("zoomed, scrolled-up rows are still the Mac's rows", normalize(zRows.join("\n")) === normalize(zMac.join("\n")),
+    `phone: ${zRows.slice(0, 3)} mac: ${zMac.slice(0, 3)}`);
+  await app.send({ command: "scroll" });
+  await app.send({ command: "pan", x: 0 });
+  const long = "echo " + "x".repeat(70);
+  await app.send({ command: "type", text: long });
+  let reveal: any = null;
+  check("typing brings the cursor's column into view", await until(async () => {
+    const st = await app.state();
+    const cursor = st?.screen?.cursor, t = st?.terminal;
+    if (!cursor || !t) return false;
+    const x = cursor[0] * t.cellWidth;
+    reveal = { cursor, x, visibleX: t.visibleX, visibleWidth: t.visibleWidth };
+    return cursor[0] > 70 && x >= t.visibleX && x + t.cellWidth <= t.visibleX + t.visibleWidth;
+  }), JSON.stringify(reveal));
+  await app.send({ command: "key", name: "enter" });
+  await app.send({ command: "zoom", level: 1 });
+  check("zooming back out fits the width again", await until(async () => {
+    const t = await zoomed();
+    return Math.abs(t.contentWidth - t.visibleWidth) < 1 && t.visibleX === 0;
+  }), JSON.stringify(await zoomed()));
 
   // Background and back, with the tab open.
   await $`xcrun simctl launch ${device} com.apple.Preferences`.quiet();
