@@ -127,7 +127,13 @@ try {
   const port = (await driver("GET", "/mobile/state")).port;
   const local = `127.0.0.1:${port}`;
 
-  let result = await phone.ask(`badsecret ${url} ${local}`);
+  // How the phone finds a paired Mac: its Bonjour service (TXT id = the
+  // code's Mac id) first, then the code's own addresses.
+  let result = await phone.ask(`find ${url}`);
+  check("the phone finds the Mac over Bonjour by its id, then the code's addresses",
+    result.ok === true && result.bonjour === true && result.endpoints.length > 1, JSON.stringify(result));
+
+  result = await phone.ask(`badsecret ${url} ${local}`);
   check("a wrong pairing secret is refused", result.ok === false && /not authorized/.test(result.error), JSON.stringify(result));
   check("…and nothing is remembered",
     (await driver("GET", "/mobile/state")).devices.length === devicesBefore.size);
