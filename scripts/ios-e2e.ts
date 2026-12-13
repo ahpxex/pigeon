@@ -26,7 +26,7 @@
 //   chat: a message written there is typed into the agent; its prompt,
 //   working state and final reply show up; a tool approval and a
 //   question are answered from their cards; the terminal view is a tap
-//   away;
+//   away, and shows as the Mac's grid (agents draw for the Mac's width);
 // - background and back with a tab open, and the Mac's iPhone switch off
 //   and on: the app reconnects and catches up;
 // - relaunching the app reconnects to the paired Mac without a code.
@@ -227,7 +227,7 @@ try {
   check("Mac output reaches the app", await until(async () =>
     (phoneText = (await app.screen()).text ?? "").includes("mark-42")), phoneText);
   let mac1 = "";
-  check("the app's screen equals the Mac's viewport", await until(async () =>
+  check("the app's replica shows what the Mac's viewport does", await until(async () =>
     normalize((await app.screen()).text ?? "") === (mac1 = await macViewport())),
     `phone:\n${normalize((await app.screen()).text ?? "")}\nmac:\n${mac1}`);
   const shown = await app.screen();
@@ -235,7 +235,7 @@ try {
   await run("echo grid-$(tput lines)x$(tput cols)");
   let grid = "";
   await until(async () => !!(grid = (await macScreen()).match(/^grid-(\d+x\d+)$/m)?.[1] ?? ""));
-  check("the app draws the Mac's grid", `${shown.rows}x${shown.cols}` === grid, JSON.stringify({ phone: [shown.rows, shown.cols], mac: grid }));
+  check("the app's replica has the Mac's grid", `${shown.rows}x${shown.cols}` === grid, JSON.stringify({ phone: [shown.rows, shown.cols], mac: grid }));
 
   // The keyboard.
   await app.send({ command: "tap" });
@@ -334,6 +334,43 @@ try {
     const state = await app.state();
     return state?.terminal?.following === true && state?.screen?.fit?.shown?.includes("1060");
   }));
+  // Short lines and lines several phone rows long, scrolled up a few
+  // rows at a time, well past the capture around the end: every step
+  // moves the rows on screen by exactly the step (nothing jumps, repeats
+  // or goes missing where the capture slides or estimates change).
+  await run(`clear; for i in $(seq 1 160); do if (( i % 3 == 0 )); then printf 'long%d-%s\\n' $i "$(printf 'y%.0s' $(seq 130))"; else echo short$i; fi; done; echo mixed-done`);
+  await until(async () => /^mixed-done$/m.test(await macScreen()));
+  await until(async () => (await fitted()).shown?.includes("mixed-done"));
+  const step = 5;
+  let previous: string[] = (await fitted()).shown;
+  let steps = 0;
+  let broken = "";
+  for (let i = 0; i < 50 && !broken; i++) {
+    await app.send({ command: "scroll", by: -step });
+    let current: string[] = [];
+    // Settled: the same rows twice in a row.
+    await until(async () => {
+      const first = JSON.stringify((await fitted()).shown);
+      await sleep(120);
+      const again = JSON.stringify((current = (await fitted()).shown));
+      return first === again && again !== JSON.stringify(previous);
+    }, 4000);
+    const overlap = previous.length - step - 1;
+    for (let j = 0; j < overlap; j++) {
+      if (current[j + step] !== previous[j]) {
+        broken = `step ${i}: row ${j + step} is ${JSON.stringify(current[j + step])}, was ${JSON.stringify(previous[j])} at ${j}`;
+        break;
+      }
+    }
+    previous = current;
+    steps++;
+    if (current.some((row) => row === "short1")) break;
+  }
+  check(`scrolling up step by step through long and short lines moves exactly by the step (${steps} steps)`,
+    !broken && steps >= 30, broken || `only ${steps} steps`);
+  await app.send({ command: "scroll" });
+  await until(async () => (await app.state())?.terminal?.following === true);
+
   await run("tput smcup; echo in-program; sleep 3; tput rmcup");
   check("a program's own screen shows as the Mac's grid", await until(async () => {
     const screen = await app.screen();
@@ -344,7 +381,9 @@ try {
   // The Mac's layout (the grid): scrollback.
   await app.send({ command: "layout", mode: "grid" });
   check("Mac Layout shows the grid", await until(async () => (await app.screen()).layout === "grid"));
-  await run("clear; seq 1 300");
+  // Rows are compared by index with the Mac's text, which joins soft
+  // wraps: start from an empty scrollback (the long lines above wrap).
+  await run("clear; printf '\\e[3J'; seq 1 300");
   check("output fills the scrollback", await until(async () => /^300$/m.test((await app.screen()).text ?? "")));
   await app.send({ command: "scroll", row: 100 });
   let scrolled: any = null;
@@ -469,6 +508,8 @@ try {
     const state = await app.state();
     return state?.chat?.mode === "terminal" && state?.terminal?.tab === agentTab;
   }));
+  check("an agent's terminal is the Mac's grid (it draws for the Mac's width)", await until(async () =>
+    (await app.screen()).tab === agentTab && (await app.screen()).layout === "grid"));
   await app.send({ command: "open", mac: macID, tab });
   await driver("POST", "/tabs/close", { id: agentTab });
   agentTab = "";
