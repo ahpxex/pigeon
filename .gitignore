@@ -13,3 +13,7 @@ vendor/
 
 # Release artifacts (scripts/release.sh)
 dist/
+
+# SwiftPM (Packages/*)
+.build/
+.swiftpm/

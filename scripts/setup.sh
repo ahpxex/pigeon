@@ -1,6 +1,7 @@
 #!/bin/zsh
 # One-shot environment setup for a fresh checkout of Pigeon:
-# clones Ghostty, fetches its zig dependencies, builds GhosttyKit,
+# clones Ghostty, fetches its zig dependencies, builds GhosttyKit and
+# libghostty-vt (the phone app's terminal core),
 # and generates the Xcode project.
 set -e
 
@@ -63,6 +64,7 @@ done
 
 "$ROOT/scripts/fetch-ghostty-deps.sh"
 "$ROOT/scripts/build-ghostty.sh"
+"$ROOT/scripts/build-ghostty-vt.sh"
 
 cd "$ROOT" && xcodegen generate
 
