@@ -36,6 +36,11 @@ import PigeonReplica
 //   stats <stream>               frames, snapshots, bytes, lastSeq, closed,
 //                                detached, maxUnacked
 //   tabs | errors | quit
+//   watch|unwatch <tab>          follow a tab's agent session
+//   agent <tab>                  the session as assembled from updates
+//                                (status, exchanges), and how many came
+//   act <json Link.Agent.Action> act on a session; the Mac's answer
+//                                ({"ok": true, "refusal": …|null})
 //
 // usage: link-check <driver port>
 
@@ -57,6 +62,8 @@ final class StandIn: @unchecked Sendable {
     var connection: MacConnection?
     var host: NWEndpoint?
     var errors: [String] = []
+    /// Agent updates received, per tab.
+    var agentUpdates: [String: Int] = [:]
 
     func locked<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
@@ -79,6 +86,7 @@ final class StandIn: @unchecked Sendable {
             guard let self else { return }
             switch event {
             case .error(let text): self.locked { self.errors.append(text) }
+            case .agent(let tab): self.locked { self.agentUpdates[tab, default: 0] += 1 }
             default: break
             }
         }
@@ -283,6 +291,39 @@ for await line in lines {
                 return phone.errors
             }
             emit(["ok": true, "errors": errors])
+
+        case "watch", "unwatch":
+            guard words.count == 2 else { throw DriverError("\(command) <tab>") }
+            let connection = try phone.paired().0
+            if command == "watch" {
+                try await connection.watch(tab: String(words[1]))
+            } else {
+                try await connection.unwatch(tab: String(words[1]))
+            }
+            emit(["ok": true])
+
+        case "agent":
+            guard words.count == 2 else { throw DriverError("agent <tab>") }
+            let tab = String(words[1])
+            let connection = try phone.paired().0
+            let view = connection.agentView(tab: tab)
+            var result: [String: Any] = ["ok": true, "updates": phone.locked { phone.agentUpdates[tab] ?? 0 }]
+            if let view {
+                let status = try JSONSerialization.jsonObject(with: JSONEncoder().encode(view.status))
+                let exchanges = try JSONSerialization.jsonObject(with: JSONEncoder().encode(view.exchanges))
+                result["status"] = status
+                result["exchanges"] = exchanges
+                result["workingFor"] = view.workingFor() ?? NSNull()
+            }
+            emit(result)
+
+        case "act":
+            guard let json = line.split(separator: " ", maxSplits: 1).dropFirst().first else {
+                throw DriverError("act <json action>")
+            }
+            let action = try JSONDecoder().decode(Link.Agent.Action.self, from: Data(json.utf8))
+            let refusal = try await phone.paired().0.perform(action)
+            emit(["ok": true, "refusal": refusal ?? NSNull()])
 
         case "quit":
             phone.locked { phone.connection }?.disconnect()

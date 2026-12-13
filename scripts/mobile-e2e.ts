@@ -15,12 +15,23 @@
 //   without a new snapshot, including output produced while away;
 // - selecting a tab, a tab closing under the phone, attaching a tab that
 //   doesn't exist;
+// - agent sessions (scripts/remote-e2e-agent.ts stands in for the agent,
+//   firing the real hooks): the conversation and state arrive and follow
+//   changes; messages are typed through the same guards as the CLI
+//   (refused while an approval or the agent's own prompt waits, or once
+//   the agent left the foreground); approvals held while a phone is
+//   paired, then allowed, denied, answered (questions, by position) and
+//   sent back (plans) from the phone; turning the link off hands pending
+//   requests back; a reconnecting phone gets the session again;
 // - unpairing cuts the live connection and refuses the next.
 //
 // Needs the dev instance (scripts/pigeonctl launch) and
 // vendor/ghostty-vt-out (scripts/build-ghostty-vt.sh). Turns the iPhone
 // link on for the run and restores the setting; opens and closes its own
 // tabs; unpairs the stand-in phone.
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildKitProduct } from "./pigeonkit-build";
 
 const PORT = 8790;
@@ -312,6 +323,9 @@ try {
   check("attaching a tab that doesn't exist is refused",
     await until(async () => (await phone.ask("stats 3")).detached != null));
 
+  // MARK: Agent sessions
+  await agentSessions(phone, local);
+
   // MARK: Unpairing
   await driver("POST", "/mobile/unpair", { id: phoneID });
   check("unpairing drops the live connection", await until(async () =>
@@ -325,6 +339,198 @@ try {
   await driver("POST", "/mobile/pair/end");
   await driver("POST", "/tabs/close", { id: tab });
   if (!initial.enabled) await driver("POST", "/mobile/enable", { enabled: false });
+}
+
+/// The phone's native view of a coding agent's tab, against the stand-in
+/// agent (it echoes what is typed, and runs the real reporter for hooks).
+async function agentSessions(phone: Phone, local: string) {
+  const agentTab: string = (await driver("POST", "/tabs/new")).id;
+  await sleep(1500);
+  const portFile = join(mkdtempSync(join(tmpdir(), "pigeon-mobile-e2e-")), "port");
+  await run(`bun ${join(import.meta.dir, "remote-e2e-agent.ts")} ${portFile}`, agentTab);
+  const deadline = Date.now() + 8000;
+  while (!existsSync(portFile) || !(await Bun.file(portFile).text()).trim()) {
+    if (Date.now() > deadline) throw new Error("the stand-in agent didn't start");
+    await sleep(100);
+  }
+  const agentPort = (await Bun.file(portFile).text()).trim();
+  const fire = (event: string, source: string, input: unknown) =>
+    fetch(`http://127.0.0.1:${agentPort}/hook`, { method: "POST", body: JSON.stringify({ event, source, input }) })
+      .then((response) => response.text());
+  const view = () => phone.ask(`agent ${agentTab}`);
+  const act = (action: unknown) => phone.ask(`act ${JSON.stringify(action)}`);
+  const decide = (request: string, decision: unknown) => act({ decide: { request, decision } });
+  // The newest request not seen before (an answered one stays in the
+  // phone's view until the Mac's next update removes it).
+  const seen = new Set<string>();
+  const pending = async () => {
+    let fresh: any;
+    await until(async () => {
+      fresh = ((await view()).status?.requests ?? []).find((r: any) => !seen.has(r.id));
+      return fresh !== undefined;
+    });
+    if (fresh) seen.add(fresh.id);
+    return fresh;
+  };
+  const parsed = (output: string) => {
+    try { return JSON.parse(output).hookSpecificOutput?.decision; } catch { return undefined; }
+  };
+
+  try {
+    let result = await phone.ask(`watch ${agentTab}`);
+    let state: any;
+    check("watching a tab gets its session at once", result.ok && await until(async () =>
+      (state = await view()).updates >= 1 && state.status?.source == null), JSON.stringify(state));
+
+    await fire("ping", "claude-code", { hook_event_name: "SessionStart", source: "startup" });
+    check("the agent reporting in arrives", await until(async () =>
+      (state = await view()).status?.source === "claude-code" && state.status?.state === "idle"), JSON.stringify(state));
+
+    result = await act({ send: { tab: agentTab, text: "hello-phone-$((6*7))" } });
+    check("a message from the phone is accepted", result.ok && result.refusal === null, JSON.stringify(result));
+    check("…typed into the agent and entered (it echoed it)", await until(async () =>
+      (await screen(agentTab)).split("hello-phone-$((6*7))").length >= 3), (await screen(agentTab)).slice(-300));
+
+    await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "hello-phone-$((6*7))" });
+    check("the prompt and the working state arrive", await until(async () => {
+      state = await view();
+      return state.status?.state === "working" && state.exchanges?.at(-1)?.prompt === "hello-phone-$((6*7))"
+        && typeof state.workingFor === "number";
+    }), JSON.stringify(state));
+    const firstID = state.exchanges.at(-1).id;
+    await fire("idle", "claude-code", {
+      hook_event_name: "Stop", last_assistant_message: "Done **well**.\n\n- one\n- two",
+    });
+    check("the final reply arrives, on the same exchange", await until(async () => {
+      state = await view();
+      const last = state.exchanges?.at(-1);
+      return state.status?.state === "idle" && last?.id === firstID && last?.finished
+        && last?.reply === "Done **well**.\n\n- one\n- two";
+    }), JSON.stringify(state));
+
+    // Tool approval: held while a phone is paired, decided from it.
+    let held = fire("permission", "codex", {
+      hook_event_name: "PermissionRequest", tool_name: "Bash",
+      tool_input: { command: "rm -rf build\u001b[2K", description: "Clean the build" },
+    });
+    let request = await pending();
+    check("a tool approval is held and shown in full, controls visible",
+      request?.kind === "tool" && request.input === "rm -rf build\\u{001B}[2K"
+        && request.description === "Clean the build", JSON.stringify(request));
+    check("the session shows it waits", (await view()).status?.state === "awaiting_approval");
+    result = await act({ send: { tab: agentTab, text: "not now" } });
+    check("a message is refused while an approval waits", result.refusal?.includes("approval"), JSON.stringify(result));
+    result = await decide(request.id, { allow: {} });
+    check("allow from the phone", result.refusal === null, JSON.stringify(result));
+    check("…reaches the agent", parsed(await held)?.behavior === "allow");
+    check("…and the request is gone", await until(async () => ((await view()).status?.requests ?? []).length === 0));
+    result = await decide(request.id, { allow: {} });
+    check("deciding it again is refused", result.refusal?.includes("already answered"), JSON.stringify(result));
+
+    held = fire("permission", "codex", { tool_name: "Write", tool_input: { file_path: "/etc/x" } });
+    request = await pending();
+    await decide(request.id, { deny: { reason: "not there" } });
+    let decision = parsed(await held);
+    check("deny from the phone carries the reason", decision?.behavior === "deny"
+      && String(decision?.message).includes("not there"), JSON.stringify(decision));
+
+    // Questions: answered by position; the Mac files them under the
+    // questions' own text.
+    const questions = [
+      { question: "Color?", header: "Color", options: [{ label: "Red" }, { label: "Blue", description: "calm" }], multiSelect: false },
+      { question: "Extras?", options: [{ label: "A" }, { label: "B" }, { label: "C" }], multiSelect: true },
+    ];
+    held = fire("permission", "claude-code", { tool_name: "AskUserQuestion", tool_input: { questions } });
+    request = await pending();
+    check("questions arrive as a form", request?.kind === "questions" && request.questions?.length === 2
+      && request.questions[0].text === "Color?" && request.questions[0].input.choice?.options[1].description === "calm"
+      && request.questions[1].input.choice?.multiSelect === true, JSON.stringify(request));
+    result = await decide(request.id, { allow: {} });
+    check("a bare allow doesn't answer a question", result.refusal?.includes("question"), JSON.stringify(result));
+    result = await decide(request.id, { answer: { _0: [{ options: [1], custom: "", useCustom: false },
+                                                       { options: [], custom: "", useCustom: false }] } });
+    check("an unanswered question is refused", result.refusal?.includes("every question"), JSON.stringify(result));
+    result = await decide(request.id, { answer: { _0: [{ options: [1], custom: "", useCustom: false },
+                                                       { options: [0, 2], custom: "D", useCustom: true }] } });
+    check("answers by position are accepted", result.refusal === null, JSON.stringify(result));
+    decision = parsed(await held);
+    check("…and reach the agent keyed by question text",
+      decision?.behavior === "allow" && decision?.updatedInput?.answers?.["Color?"] === "Blue"
+        && decision?.updatedInput?.answers?.["Extras?"] === "A, C, D", JSON.stringify(decision));
+
+    held = fire("permission", "claude-code", {
+      tool_name: "ExitPlanMode", tool_input: { plan: "# Plan\n1. Write tests\n2. Ship", planFilePath: "/tmp/plan.md" },
+    });
+    request = await pending();
+    check("a plan arrives with its Markdown", request?.kind === "plan"
+      && request.plan?.markdown === "# Plan\n1. Write tests\n2. Ship" && request.plan?.filePath === "/tmp/plan.md",
+      JSON.stringify(request));
+    await decide(request.id, { deny: { reason: "add a rollback step" } });
+    decision = parsed(await held);
+    check("sending the plan back carries what to change", decision?.behavior === "deny"
+      && String(decision?.message).includes("add a rollback step"), JSON.stringify(decision));
+
+    // The agent's own prompt (needs input) is answered in the terminal.
+    await fire("attention", "claude-code", {
+      hook_event_name: "Notification", notification_type: "elicitation_dialog", message: "Pick a database",
+    });
+    check("the agent's own prompt arrives", await until(async () =>
+      (state = await view()).status?.attention === "Pick a database" && state.status?.state === "needs_input"),
+      JSON.stringify(state));
+    result = await act({ send: { tab: agentTab, text: "postgres" } });
+    check("a message is refused while the agent waits on its own prompt",
+      result.refusal?.includes("own prompt"), JSON.stringify(result));
+    await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit" });
+    await fire("idle", "claude-code", { hook_event_name: "Stop" });
+
+    result = await act({ interrupt: { tab: agentTab } });
+    check("interrupt from the phone", result.refusal === null, JSON.stringify(result));
+    result = await act({ send: { tab: agentTab, text: "bad\u001b[201~text" } });
+    check("control characters in a message are refused",
+      result.refusal?.includes("U+001B") && !(await screen(agentTab)).includes("bad"), JSON.stringify(result));
+
+    // Turning the link off hands held requests back to the agent's own
+    // prompt (Remote Control off too, so nothing else holds them).
+    const remote = (await driver("GET", "/remote/state")).enabled;
+    if (remote) await driver("POST", "/remote/enable", { enabled: false });
+    held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "make" } });
+    await pending();
+    const exchangesBefore = JSON.stringify((await view()).exchanges);
+    const started = Date.now();
+    await driver("POST", "/mobile/enable", { enabled: false });
+    check("turning the iPhone link off hands a held request back", (await held) === "" && Date.now() - started < 3000);
+    const quick = Date.now();
+    check("…and new requests aren't held", (await fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "ls" } })) === ""
+      && Date.now() - quick < 2000);
+    await driver("POST", "/mobile/enable", { enabled: true });
+    if (remote) await driver("POST", "/remote/enable", { enabled: true });
+    await until(async () => (await driver("GET", "/mobile/state")).port != null);
+    const updatesBefore = (await view()).updates;
+    result = await phone.ask("connect");
+    check("the phone reconnects", result.ok === true, JSON.stringify(result));
+    check("…watches the tab again and gets the whole session", await until(async () => {
+      state = await view();
+      return state.updates > updatesBefore && JSON.stringify(state.exchanges) === exchangesBefore
+        && (state.status?.requests ?? []).length === 0;
+    }), JSON.stringify(state));
+
+    await phone.ask(`unwatch ${agentTab}`);
+    const quiet = (await view()).updates;
+    await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "after unwatch" });
+    await sleep(600);
+    check("after unwatching, nothing more arrives", (await view()).updates === quiet);
+    await fire("idle", "claude-code", { hook_event_name: "Stop" });
+
+    // The agent dies without a final hook: the shell is in front again.
+    await phone.key(agentTab, "c", 2);
+    await sleep(800);
+    result = await act({ send: { tab: agentTab, text: "echo SHOULD-NOT-RUN" } });
+    check("once the agent left the foreground, messages are refused",
+      result.refusal?.includes("isn't the program in front") && !/^SHOULD-NOT-RUN$/m.test(await screen(agentTab)),
+      JSON.stringify(result));
+  } finally {
+    await driver("POST", "/tabs/close", { id: agentTab });
+  }
 }
 
 console.log(failures ? `\n${failures} failed` : "\nall passed");
