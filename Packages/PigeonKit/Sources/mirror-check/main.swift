@@ -10,7 +10,9 @@ import PigeonReplica
 //   verify   wait until the tab is quiet, then compare the replica with a
 //            fresh snapshot: {"ok", "frames", "bytes", "resizes",
 //            "snapshots", "plainEqual", "vtEqual", "diff"?}
-//   text     the replica's plain text: {"text"}
+//   text     the replica's plain text (all of it): {"text"}
+//   screen   the viewport as the phone draws it (ReplicaScreen, from the
+//            render state): {"text", "cols", "rows", "cursor"?, ...}
 //   slow N   poll only every N seconds (a phone on a slow link), 0 = normal
 //   quit
 //
@@ -33,6 +35,7 @@ do {
 
     // Follow in the background; commands arrive on stdin.
     let lock = NSLock()
+    let screen = ReplicaScreen()
     var failure: String?
     var pollInterval: TimeInterval = 0.03
     let pollThread = Thread {
@@ -89,6 +92,15 @@ do {
             let text = (try? follower.replica?.formatted(.plain)) ?? Data()
             lock.unlock()
             emit(["text": String(decoding: text, as: UTF8.self)])
+        case "screen":
+            lock.lock()
+            if let replica = follower.replica { screen.update(from: replica) }
+            let frame = screen.frame
+            lock.unlock()
+            var result: [String: Any] = ["text": frame.plainText, "cols": frame.cols, "rows": frame.rows.count,
+                                         "scrollTotal": frame.scrollbar.total, "atBottom": frame.scrollbar.atBottom]
+            if let cursor = frame.cursor { result["cursor"] = [cursor.x, cursor.y] }
+            emit(result)
         case let command where command.hasPrefix("slow "):
             let seconds = Double(command.dropFirst(5)) ?? 0
             lock.lock()

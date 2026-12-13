@@ -71,12 +71,31 @@ class Replica {
   }
   verify(): Promise<any> { return this.ask("verify"); }
   text(): Promise<any> { return this.ask("text"); }
+  screen(): Promise<any> { return this.ask("screen"); }
   slow(seconds: number): Promise<any> { return this.ask(`slow ${seconds}`); }
   quit() { this.proc.stdin.write("quit\n"); this.proc.stdin.flush(); }
 }
 
 /// Verify, retrying when output was still arriving (a fresh snapshot is
 /// only comparable once the terminal is quiet).
+/// The render oracle: the viewport the phone would draw (ReplicaScreen, built
+/// from the VT core's render state) shows the same characters as the Mac's
+/// viewport. The Mac joins soft-wrapped rows into one line and the phone
+/// keeps rows, so both are compared with each line's trailing blanks
+/// dropped and the lines run together.
+const runTogether = (text: string) => text.split("\n").map((line) => line.replace(/\s+$/, "")).join("");
+async function screenMatches(replica: Replica, name: string) {
+  let mac = "", phone: any = {};
+  for (let attempt = 0; attempt < 5; attempt++) {
+    mac = await (await fetch(`${DRIVER}/text?viewport=1&id=${tab}`)).text();
+    phone = await replica.screen();
+    if (runTogether(mac) === runTogether(phone.text ?? "")) break;
+    await sleep(300);
+  }
+  check(name, runTogether(mac) === runTogether(phone.text ?? ""),
+    `mac:   ${JSON.stringify(mac.slice(-400))}\n     phone: ${JSON.stringify((phone.text ?? JSON.stringify(phone)).slice(-400))}`);
+}
+
 async function verify(replica: Replica, name: string, extra?: (r: any) => [boolean, string]) {
   let result: any;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -101,6 +120,7 @@ check("it started from one snapshot", result.snapshots === 1, JSON.stringify(res
 await run(String.raw`printf '\e[31mred \e[1;4;38;5;208mbold-orange\e[0m \e[38;2;10;200;90mtruecolor\e[0m 中文全角 カタカナ é 👩‍👩‍👧 \e]8;;https://example.com\e\\link\e]8;;\e\\ \e[7mreverse\e[0m\n'`);
 await sleep(500);
 await verify(replica, "styles, 256/true color, wide and combining characters, emoji, hyperlinks");
+await screenMatches(replica, "the phone draws the same viewport (styles, wide characters)");
 
 await run("seq 1 20000");
 await sleep(2500);
@@ -109,6 +129,7 @@ result = await verify(replica, "20k lines of scrollback", (r) => [r.bytes > 100_
 await run("seq 1 500 | less");
 await sleep(1000);
 await verify(replica, "alternate screen (less)");
+await screenMatches(replica, "the phone draws the alternate screen");
 await driver("POST", "/input/text", "q");
 await sleep(500);
 await verify(replica, "back to the primary screen");
@@ -123,6 +144,21 @@ await sleep(800);
 await driver("POST", "/sidebar", { width: 200 });
 await sleep(800);
 await verify(replica, "resize and reflow", (r) => [r.resizes > before, `resizes ${before} → ${r.resizes}`]);
+await screenMatches(replica, "the phone draws the reflowed viewport");
+
+// Synchronized output: a program that starts a hold wants the frame from
+// before it left on screen until it's done. The phone keeps that frame,
+// and gives up on holds longer than a second. (printf assembles the marker
+// so the typed command line doesn't already show it.)
+await run(String.raw`printf '\e[?2026h'; printf 'sync-%s\n' held; sleep 3; printf '\e[?2026l'`);
+await sleep(500);
+let held = await replica.screen();
+check("a held screen keeps the frame from before the hold", !(held.text ?? "").includes("sync-held"), held.text);
+await sleep(1200);
+held = await replica.screen();
+check("a hold longer than a second is ignored", (held.text ?? "").includes("sync-held"), held.text);
+await sleep(2000);
+await verify(replica, "after the hold the replica still equals the terminal");
 
 // Join while a hyperlink sequence is half written: the snapshot must
 // carry the unfinished sequence so the rest lands the same way.
