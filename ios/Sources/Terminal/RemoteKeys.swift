@@ -33,6 +33,10 @@ enum RemoteKeys {
         if key.modifierFlags.contains(.alternate) { mods.insert(.alt) }
 
         if let name = named[key.keyCode] { return (name, mods) }
+        // Control-Space switches the input source (to and from pinyin):
+        // iOS's, as on the Mac the layout-switching keys are the input
+        // method's.
+        if mods == [.ctrl], key.charactersIgnoringModifiers == " " { return nil }
         // Control/Option chords on character keys; plain typing goes
         // through insertText so input methods and layouts work.
         guard mods.contains(.ctrl) || mods.contains(.alt),

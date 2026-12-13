@@ -29,6 +29,12 @@ import UIKit
 ///   key    {name, mods?}          press a key (Link.Key names; mods bits
 ///                                 1 shift, 2 ctrl, 4 alt)
 ///   paste  {text}                 paste
+///   compose {text, selected?}     an input method composing (setMarkedText;
+///                                 selected: UTF-16 [location, length])
+///   ime-insert {text}             an input method committing a candidate
+///                                 (insertText over the composition)
+///   commit                        an input method committing as shown
+///                                 (unmarkText)
 ///   forget {mac}                  unpair a Mac on the phone's side
 ///   open-link {link}              a link from outside the app: asks first
 ///   confirm-pairing / cancel-pairing   answer that
@@ -139,6 +145,14 @@ enum Automation {
         case "key":
             let mods = PigeonLink.Link.Key.Mods(rawValue: (command["mods"] as? NSNumber)?.uint8Value ?? 0)
             terminal?.sendKey(string("name"), mods: mods)
+        case "compose":
+            let text = string("text")
+            let selected = (command["selected"] as? [NSNumber]).map { NSRange(location: $0[0].intValue, length: $0[1].intValue) }
+            terminal?.setMarkedText(text, selectedRange: selected ?? NSRange(location: (text as NSString).length, length: 0))
+        case "ime-insert":
+            terminal?.insertText(string("text"))
+        case "commit":
+            terminal?.unmarkText()
         case "paste":
             if let terminal { terminal.session.send(.paste(tab: terminal.tabID, text: string("text"))) }
         case "tap":
@@ -297,6 +311,13 @@ enum Automation {
                 "bottom": Double(frame.maxY - terminal.contentInset.bottom), "keyboardTop": keyboardTop.map(Double.init) as Any,
                 "keyboardBar": terminal.isFirstResponder ? terminal.keyboardBarFrames : [:],
                 "readableTop": Double(frame.minY + terminal.contentInset.top),
+                "composition": terminal.composition.text.isEmpty ? NSNull() : [
+                    "text": terminal.composition.text,
+                    "frame": terminal.canvas.compositionFrame.map { rect -> [Double] in
+                        let shown = terminal.canvas.convert(rect, to: nil)
+                        return [shown.minX, shown.minY, shown.width, shown.height].map(Double.init)
+                    } ?? [],
+                ] as Any,
             ]
         } else {
             state["terminal"] = nil

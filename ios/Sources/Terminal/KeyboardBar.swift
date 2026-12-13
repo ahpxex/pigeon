@@ -122,7 +122,7 @@ final class KeyboardBar: UIInputView {
     }
 
     private func type(_ symbol: String) {
-        view?.insertText(symbol)
+        view?.type(symbol)
     }
 
     private static func button(_ title: String? = nil, symbol: String? = nil) -> UIButton {

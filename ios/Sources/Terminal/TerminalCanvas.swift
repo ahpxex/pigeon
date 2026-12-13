@@ -54,12 +54,21 @@ final class TerminalCanvas: UIView {
     var showsFocus = false {
         didSet { if showsFocus != oldValue, let cursor = screen.cursor { setNeedsDisplay(rowRect(cursor.y)) } }
     }
+    /// What an input method is composing (pinyin, kana…): shown over the
+    /// cursor until it is committed, and only on the phone — the Mac gets
+    /// the committed text.
+    var composition: TerminalComposition? {
+        didSet { if composition != oldValue { placeComposition() } }
+    }
+    private let compositionView = CompositionView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = true
         contentMode = .topLeft
         layer.drawsAsynchronously = false
+        compositionView.isHidden = true
+        addSubview(compositionView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -68,6 +77,7 @@ final class TerminalCanvas: UIView {
         let old = screen
         screen = next
         backgroundColor = UIColor(next.background)
+        defer { placeComposition() }
         if nextMetrics != metrics || old.cols != next.cols || old.rows.count != next.rows.count
             || old.rowsAbove != next.rowsAbove || old.background != next.background
             || old.foreground != next.foreground || old.scrollbar.offset != next.scrollbar.offset {
@@ -82,6 +92,25 @@ final class TerminalCanvas: UIView {
             if let cursor = old.cursor { setNeedsDisplay(rowRect(cursor.y)) }
             if let cursor = next.cursor { setNeedsDisplay(rowRect(cursor.y)) }
         }
+    }
+
+    /// Where the composition is drawn, in the canvas: on the cursor's row
+    /// from its column, moved left if it would run off the right edge.
+    /// Nil while nothing is composed or the cursor isn't on the canvas.
+    var compositionFrame: CGRect? { compositionView.isHidden ? nil : compositionView.frame }
+
+    private func placeComposition() {
+        guard let composition, !composition.text.isEmpty, let cursor = screen.cursor,
+              cursor.y < screen.rows.count else {
+            compositionView.isHidden = true
+            return
+        }
+        compositionView.update(composition, metrics: metrics,
+                               foreground: UIColor(screen.foreground), background: UIColor(screen.background))
+        let size = compositionView.intrinsicContentSize
+        let x = min(CGFloat(cursor.x) * metrics.width, max(0, bounds.width - size.width))
+        compositionView.frame = CGRect(x: x, y: CGFloat(cursor.y) * metrics.height, width: size.width, height: size.height)
+        compositionView.isHidden = false
     }
 
     private func rowRect(_ y: Int) -> CGRect {
@@ -296,6 +325,60 @@ final class TerminalCanvas: UIView {
         case .underline:
             context.setFillColor(color.cgColor)
             context.fill(CGRect(x: box.minX, y: box.maxY - thin, width: box.width, height: thin))
+        }
+    }
+}
+
+/// Text an input method is composing, and the part of it selected (the
+/// syllable being converted, or the caret: UTF-16, as UIKit counts).
+struct TerminalComposition: Equatable {
+    var text = ""
+    var selection = NSRange(location: 0, length: 0)
+}
+
+/// The composition drawn in the terminal's font and colors, underlined
+/// (the selected part more heavily), as input methods show it.
+private final class CompositionView: UIView {
+    private var composition = TerminalComposition()
+    private var metrics = CellMetrics(size: 10)
+    private var foreground = UIColor.white
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func update(_ composition: TerminalComposition, metrics: CellMetrics, foreground: UIColor, background: UIColor) {
+        self.composition = composition
+        self.metrics = metrics
+        self.foreground = foreground
+        backgroundColor = background
+        invalidateIntrinsicContentSize()
+        setNeedsDisplay()
+    }
+
+    private var attributes: [NSAttributedString.Key: Any] { [.font: metrics.regular, .foregroundColor: foreground] }
+
+    override var intrinsicContentSize: CGSize {
+        let width = (composition.text as NSString).size(withAttributes: attributes).width
+        return CGSize(width: ceil(width) + 1, height: metrics.height)
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        let text = composition.text as NSString
+        text.draw(at: .zero, withAttributes: attributes)
+        let thin = max(1 / UIScreen.main.scale, metrics.size / 14)
+        let y = metrics.ascent + thin * 2
+        context.setFillColor(foreground.cgColor)
+        context.fill(CGRect(x: 0, y: y, width: bounds.width, height: thin))
+        let selection = NSIntersectionRange(composition.selection, NSRange(location: 0, length: text.length))
+        if selection.length > 0 {
+            let start = text.substring(to: selection.location).size(withAttributes: attributes).width
+            let width = text.substring(with: selection).size(withAttributes: attributes).width
+            context.fill(CGRect(x: start, y: y, width: width, height: thin * 2.5))
         }
     }
 }

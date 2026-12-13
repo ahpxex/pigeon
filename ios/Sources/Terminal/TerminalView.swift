@@ -43,13 +43,22 @@ enum TerminalLayout: String, CaseIterable {
 ///
 /// Either way the replica's viewport is local (the Mac's doesn't move):
 /// scrolling moves it, and at the bottom the view follows new output.
-final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UITextInputTraits {
+final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     let session: MacSession
     let tabID: String
     private(set) var stream: UInt32?
 
     let canvas = TerminalCanvas()
     private let keyboardBar = KeyboardBar()
+
+    // Text input (TerminalView+TextInput): what an input method is
+    // composing, kept on the phone until it is committed.
+    var composition = TerminalComposition() {
+        didSet { canvas.composition = composition.text.isEmpty ? nil : composition }
+    }
+    weak var inputDelegate: UITextInputDelegate?
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
 
     /// The user's choice; the alternate screen overrides it.
     var preferredLayout = TerminalLayout.fit {
@@ -282,6 +291,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     /// (`KeyboardBar.press`), for automation.
     var latchedModifiers: Link.Key.Mods { keyboardBar.latched }
     var keyboardBarFrames: [String: [Double]] { keyboardBar.screenFrames }
+    func takeLatchedModifiers() -> Link.Key.Mods { keyboardBar.takeLatchedModifiers() }
     @discardableResult
     func pressBarButton(_ id: String) -> Bool { keyboardBar.press(id) }
 
@@ -292,6 +302,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     }
 
     override func resignFirstResponder() -> Bool {
+        // Leaving the keyboard keeps what was composed, as text fields do.
+        finishComposition()
         let resigned = super.resignFirstResponder()
         canvas.showsFocus = isFirstResponder
         return resigned
@@ -303,13 +315,16 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var keyboardType: UIKeyboardType = .asciiCapable
+    // Not .asciiCapable: that hides every keyboard that composes text
+    // (Chinese, Japanese, Korean) from the globe key.
+    var keyboardType: UIKeyboardType = .default
     var keyboardAppearance: UIKeyboardAppearance = .dark
     var returnKeyType: UIReturnKeyType = .default
 
-    var hasText: Bool { true }
-
-    func insertText(_ text: String) {
+    /// Types `text` as the keyboard would, after the latched modifiers
+    /// (a single character with Control or Option is a key chord).
+    func type(_ text: String) {
+        finishComposition()
         let mods = keyboardBar.takeLatchedModifiers()
         if !mods.isEmpty, text.count == 1, let key = RemoteKeys.key(for: text.first!) {
             sendKey(key.name, mods: key.shift ? mods.union(.shift) : mods)
@@ -324,17 +339,18 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         jumpToBottom()
     }
 
-    func deleteBackward() {
-        sendKey("backspace", mods: keyboardBar.takeLatchedModifiers())
-    }
-
+    /// A key from the keyboard bar or a hardware keyboard. Pressed in the
+    /// middle of a composition (the bar is outside the input method), the
+    /// composition is committed first, as shown.
     func sendKey(_ name: String, mods: Link.Key.Mods = []) {
+        finishComposition()
         session.send(.key(tab: tabID, key: Link.Key(name, mods: mods)))
         jumpToBottom()
     }
 
     func paste() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        finishComposition()
         session.send(.paste(tab: tabID, text: text))
         jumpToBottom()
     }
@@ -346,7 +362,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     }
 
     /// Typing shows what it does: back to the live screen.
-    private func jumpToBottom() {
+    func jumpToBottom() {
         grid.revealUntil = CACurrentMediaTime() + GridState.revealWindow
         switch shownLayout {
         case .grid:
@@ -362,6 +378,12 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     // Hardware keyboards: keys with no text (arrows, Escape, function
     // keys) and Control/Option chords. ⌘ stays with iOS (⌘V pastes).
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // Composing, every key is the input method's: arrows and Tab pick
+        // candidates, Escape cancels, Return commits.
+        guard composition.text.isEmpty else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
         var unhandled: Set<UIPress> = []
         for press in presses {
             guard let key = press.key, let (name, mods) = RemoteKeys.hardware(key) else {
