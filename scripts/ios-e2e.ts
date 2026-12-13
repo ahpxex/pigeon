@@ -243,8 +243,12 @@ try {
   check("a tap focuses the terminal and brings up the keyboard", await until(async () =>
     (terminal = (await app.state())?.terminal)?.firstResponder === true && terminal.keyboardTop != null),
     JSON.stringify(terminal));
-  check("the keyboard sits below the terminal, not over it",
-    terminal?.keyboardTop != null && terminal.bottom <= terminal.keyboardTop + 0.5, JSON.stringify(terminal));
+  // Where the keyboard bar is on screen, not the keyboard's reported
+  // frame: that counts the bar at its height alone at the bottom of the
+  // screen, 34 pt taller than over the keys.
+  check("the terminal's rows end where the keyboard bar starts: none under it, no band above it",
+    terminal?.keyboardBar?.bar?.length === 4 && Math.abs(terminal.bottom - terminal.keyboardBar.bar[1]) <= 0.5,
+    JSON.stringify(terminal));
   {
     // Over the keyboard, or alone at the bottom of the screen (a hardware
     // keyboard): either way its keys are whole and clear of the home

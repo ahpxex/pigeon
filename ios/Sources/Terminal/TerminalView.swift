@@ -100,6 +100,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
         keyboardBar.view = self
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification,
+                     UIResponder.keyboardDidHideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -213,9 +217,35 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
 
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
-        // The bars above; below, the home indicator (with the keyboard up
-        // the view ends above it: nothing to keep clear of).
-        let insets = UIEdgeInsets(top: safeAreaInsets.top, left: 0, bottom: safeAreaInsets.bottom, right: 0)
+        updateInsets()
+    }
+
+    @objc private func keyboardMoved() { updateInsets() }
+
+    /// The bars above (SwiftUI's safe area); below, whichever reaches
+    /// higher into the view: the home indicator's strip, or the keyboard
+    /// bar with the keyboard under it.
+    ///
+    /// The view keeps clear of the keyboard itself, as a text view does,
+    /// rather than letting SwiftUI shorten it: SwiftUI sizes it from the
+    /// keyboard's reported frame, and with a software keyboard that frame
+    /// counts the bar at the height it has on its own at the bottom of the
+    /// screen (row and home indicator, 34 pt taller than over the keys) —
+    /// the view ended under the bar, or a band above it (iOS 26). The bar
+    /// is this view's own, so where it is on screen is exact.
+    func updateInsets() {
+        var bottom: CGFloat = 0
+        if let window {
+            let space = window.screen.coordinateSpace
+            let shown = convert(bounds, to: space)
+            let strip = window.convert(window.bounds, to: space).maxY - window.safeAreaInsets.bottom
+            bottom = min(safeAreaInsets.bottom, max(0, shown.maxY - strip))
+            if isFirstResponder, keyboardBar.window != nil {
+                let bar = keyboardBar.convert(keyboardBar.bounds, to: space)
+                bottom = max(bottom, shown.maxY - bar.minY)
+            }
+        }
+        let insets = UIEdgeInsets(top: safeAreaInsets.top, left: 0, bottom: bottom, right: 0)
         if contentInset != insets {
             contentInset = insets
             verticalScrollIndicatorInsets = insets
@@ -225,6 +255,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Its size (rotation, the window).
+        updateInsets()
         switch shownLayout {
         case .grid: layoutGridSubviews()
         case .fit: layoutFitSubviews()
@@ -312,6 +344,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
         finishComposition()
         let resigned = super.resignFirstResponder()
         canvas.showsFocus = isFirstResponder
+        updateInsets()
         return resigned
     }
 

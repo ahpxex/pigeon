@@ -75,6 +75,17 @@ final class KeyboardBar: UIInputView {
     // No height of its own: the constraints give it.
     override var intrinsicContentSize: CGSize { .zero }
 
+    // The terminal keeps its rows clear of wherever the bar is.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        view?.updateInsets()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        view?.updateInsets()
+    }
+
     /// Control/Option latched for the next key (shown, not consumed).
     var latched: Link.Key.Mods {
         var mods: Link.Key.Mods = []

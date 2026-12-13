@@ -144,9 +144,11 @@ extension TerminalScreen {
                 TerminalBackground.remembered = color
             }
                 .id(tabID)
-                // Edge to edge: the view keeps its rows clear of the bars
-                // and the home indicator itself (content insets).
+                // Edge to edge: the view keeps its rows clear of the bars,
+                // the home indicator and the keyboard itself (content
+                // insets; see TerminalView.updateInsets).
                 .ignoresSafeArea(.container, edges: [.top, .bottom])
+                .ignoresSafeArea(.keyboard)
                 .background(Color(uiColor: background).ignoresSafeArea())
         }
     }
