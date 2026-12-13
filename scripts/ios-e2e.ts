@@ -245,6 +245,18 @@ try {
     JSON.stringify(terminal));
   check("the keyboard sits below the terminal, not over it",
     terminal?.keyboardTop != null && terminal.bottom <= terminal.keyboardTop + 0.5, JSON.stringify(terminal));
+  {
+    // Over the keyboard, or alone at the bottom of the screen (a hardware
+    // keyboard): either way its keys are whole and clear of the home
+    // indicator and the rounded corners.
+    const bar = terminal?.keyboardBar ?? {};
+    const [bx, by, bw, bh] = bar.bar ?? [0, 0, 0, 0];
+    const [fx, fy, , fh] = bar.first ?? [0, 0, 0, 0];
+    const bottomInset = bar.safeArea?.[2] ?? 0;
+    check("the keyboard bar's keys are whole, inside the screen and clear of the home indicator",
+      fh >= 28 && fx >= 8 && fx >= bx && fy >= by && fy + fh <= by + bh - bottomInset + 0.5 && bw > 0,
+      JSON.stringify(bar));
+  }
 
   // Typing from the app.
   await app.send({ command: "type", text: "echo typed-$((5*5))" });
@@ -270,6 +282,31 @@ try {
   check("and the next key uses it up", await until(async () => (await app.state())?.terminal?.latched === 0));
   await app.send({ command: "type", text: "echo latched-$((8*8))\n" });
   check("ctrl + c from the bar interrupts the Mac's program", await until(async () => /^latched-64$/m.test(await macScreen())));
+
+  // Input methods (pinyin, kana…): composed on the phone, committed to
+  // the Mac once. What the input method calls, called directly: the
+  // system's keyboards can't be driven from here. A fresh word each run,
+  // so the shell has nothing in its history to suggest after it.
+  const word = Math.random().toString(36).slice(2, 7);
+  await app.send({ command: "type", text: "echo ime-" });
+  await app.send({ command: "compose", text: `pin ${word}` });
+  let composing: any = null;
+  check("a composition shows on the phone, over the cursor", await until(async () =>
+    (composing = (await app.state())?.terminal?.composition)?.text === `pin ${word}` && composing.frame?.length === 4),
+    JSON.stringify(composing));
+  await sleep(600);
+  check("and nothing of it reaches the Mac", !(await macScreen()).includes(word));
+  await app.send({ command: "ime-insert", text: `汉字${word}` });
+  check("the chosen candidate reaches the Mac, the pinyin doesn't", await until(async () => {
+    const screen = await macScreen();
+    return screen.includes(`ime-汉字${word}`) && !screen.includes(`pin ${word}`);
+  }));
+  await app.send({ command: "compose", text: "q" });
+  await app.send({ command: "bar", button: "-" });
+  await app.send({ command: "type", text: "\n" });
+  check("a bar key mid-composition commits it first, in order", await until(async () =>
+    new RegExp(`^ime-汉字${word}q-$`, "m").test(await macScreen())));
+  check("and the composition is gone", (await app.state())?.terminal?.composition == null);
 
   // Fitted to the phone.
   const fitted = async () => (await app.screen()).fit ?? {};
@@ -316,11 +353,16 @@ try {
   }), JSON.stringify({ shown: f.shown?.slice(-3), cursor: f.cursor, rows: f.shown?.length }));
   await app.send({ command: "scroll", row: 40 });
   let scrolledUp: any = {};
+  let scrolledTerminal: any = {};
   check("scrolled up it stops following", await until(async () => {
     const state = await app.state();
     scrolledUp = state?.screen?.fit;
-    return state?.terminal?.topRow === 40 && state?.terminal?.following === false && scrolledUp?.shown?.length > 0;
-  }), JSON.stringify(scrolledUp?.shown?.slice(0, 3)));
+    scrolledTerminal = state?.terminal;
+    // Not the row number: a place in the estimated scrollback is
+    // renumbered once the capture around it arrives (what is shown stays).
+    return state?.terminal?.following === false && scrolledUp?.shown?.length > 0 && !scrolledUp.shown.includes("300");
+  }), JSON.stringify({ shown: scrolledUp?.shown?.slice(0, 3), topRow: scrolledTerminal?.topRow,
+                        following: scrolledTerminal?.following }));
   await sleep(500);
   const heldRows = JSON.stringify((await fitted()).shown);
   await run("seq 1000 1060");
