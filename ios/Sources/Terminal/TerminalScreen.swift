@@ -1,22 +1,47 @@
 import PigeonLink
 import SwiftUI
 
-/// A Mac tab, full screen: the mirrored terminal plus a way to switch tabs.
+/// A Mac tab, full screen: a coding agent's tab as a chat (AgentChatView)
+/// or the mirrored terminal — switchable — plus a way to switch tabs.
 struct TerminalScreen: View {
     @ObservedObject var session: MacSession
     let tabID: String
     @EnvironmentObject private var model: AppModel
+    @StateObject private var chat: AgentChatModel
+
+    init(session: MacSession, tabID: String) {
+        self.session = session
+        self.tabID = tabID
+        _chat = StateObject(wrappedValue: AgentChatModel(session: session, tabID: tabID))
+    }
 
     private var tab: PigeonLink.Link.TabInfo? { session.tabs.first { $0.id == tabID } }
 
+    /// A coding agent reported from this tab (now, or earlier in the
+    /// session the chat still shows).
+    private var isAgentTab: Bool { tab?.agent != nil || chat.view.status.source != nil }
+
     var body: some View {
-        TerminalRepresentable(session: session, tabID: tabID)
-            .id(tabID)
-            .ignoresSafeArea(.container, edges: .bottom)
-            .background(Color.black)
+        // In a container of its own: switching between chat and terminal
+        // replaces `content`, and must not look like the screen leaving.
+        ZStack { content }
+            .onAppear { chat.appear() }
+            .onDisappear { chat.disappear() }
             .navigationTitle(tab?.title ?? "Terminal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if isAgentTab {
+                    ToolbarItem(placement: .principal) {
+                        Picker("View", selection: Binding(
+                            get: { chat.shownMode(agentTab: true) },
+                            set: { chat.mode = $0 })) {
+                            Text("Chat").tag(AgentChatModel.Mode.chat)
+                            Text("Terminal").tag(AgentChatModel.Mode.terminal)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 190)
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ForEach(session.tabs, id: \.id) { other in
@@ -65,6 +90,21 @@ struct TerminalScreen: View {
                         }
                 }
             }
+    }
+}
+
+extension TerminalScreen {
+    @ViewBuilder
+    private var content: some View {
+        switch chat.shownMode(agentTab: isAgentTab) {
+        case .chat:
+            AgentChatView(chat: chat) { chat.mode = .terminal }
+        case .terminal:
+            TerminalRepresentable(session: session, tabID: tabID)
+                .id(tabID)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .background(Color.black)
+        }
     }
 }
 

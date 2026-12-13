@@ -38,6 +38,9 @@ targets:
       - path: Sources
     dependencies:
       - package: PigeonLink
+        product: PigeonLink
+      - package: PigeonLink
+        product: PigeonText
       - package: PigeonKit
         product: PigeonPhone
       - package: PigeonKit

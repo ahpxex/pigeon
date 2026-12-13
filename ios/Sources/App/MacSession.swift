@@ -41,6 +41,13 @@ final class MacSession: ObservableObject, Identifiable {
     @Published private(set) var mac: PairedMac
     @Published private(set) var status: Status = .idle
     @Published private(set) var tabs: [Link.TabInfo] = []
+    /// Watched tabs' agent sessions (AgentChatModel).
+    @Published private(set) var agentViews: [String: Link.Agent.View] = [:]
+    private var agentWatchers: [String: Int] = [:]
+    /// Watch and unwatch go out in the order they were asked for: two
+    /// independent sends could overtake each other, and an unwatch landing
+    /// after the watch that replaced it would leave the tab unwatched.
+    private var watchChain: Task<Void, Never>?
     /// The latest error the Mac reported (a refused paste, …), shown
     /// briefly by the terminal screen.
     @Published var notice: String?
@@ -139,6 +146,8 @@ final class MacSession: ObservableObject, Identifiable {
             guard reason != nil, wantConnected else { return }
             status = .retrying(reason ?? "")
             if connectTask == nil { connectTask = Task { await connectLoop() } }
+        case .agent(let tab):
+            if let view = connection.agentView(tab: tab) { agentViews[tab] = view }
         case .frames:
             break
         }
@@ -163,6 +172,42 @@ final class MacSession: ObservableObject, Identifiable {
     func release(tab: String) {
         guard let id = streamForTab.removeValue(forKey: tab) else { return }
         Task { try? await connection.detach(stream: id) }
+    }
+
+    // MARK: Agent sessions
+
+    /// Follow a tab's agent session while any view shows it.
+    func watchAgent(tab: String) {
+        agentWatchers[tab, default: 0] += 1
+        guard agentWatchers[tab] == 1 else { return }
+        // Not connected: the watch is sent when the connection is up.
+        chainWatch { try? await $0.watch(tab: tab) }
+    }
+
+    func unwatchAgent(tab: String) {
+        guard let count = agentWatchers[tab] else { return }
+        if count > 1 { agentWatchers[tab] = count - 1; return }
+        agentWatchers.removeValue(forKey: tab)
+        agentViews.removeValue(forKey: tab)
+        chainWatch { try? await $0.unwatch(tab: tab) }
+    }
+
+    private func chainWatch(_ body: @escaping @Sendable (MacConnection) async -> Void) {
+        let previous = watchChain
+        let connection = connection
+        watchChain = Task {
+            await previous?.value
+            await body(connection)
+        }
+    }
+
+    /// Act on an agent session: nil when the Mac did it, else why not.
+    func perform(_ action: Link.Agent.Action) async -> String? {
+        do {
+            return try await connection.perform(action)
+        } catch {
+            return MacConnection.describe(error)
+        }
     }
 
     func send(_ control: Link.Control) {

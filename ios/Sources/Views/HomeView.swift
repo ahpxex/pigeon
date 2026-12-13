@@ -43,7 +43,12 @@ struct HomeView: View {
                 case .mac(let id):
                     if let session = model.session(id) { MacView(session: session) }
                 case .tab(let mac, let tab):
-                    if let session = model.session(mac) { TerminalScreen(session: session, tabID: tab) }
+                    if let session = model.session(mac) {
+                        // A screen per tab: switching tabs replaces the last
+                        // path entry, and SwiftUI would otherwise reuse the
+                        // screen — with the previous tab's state objects.
+                        TerminalScreen(session: session, tabID: tab).id(tab)
+                    }
                 }
             }
         }
