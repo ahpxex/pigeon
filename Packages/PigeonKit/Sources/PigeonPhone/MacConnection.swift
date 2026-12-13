@@ -33,6 +33,8 @@ public final class MacConnection: @unchecked Sendable {
         case detached(stream: UInt32, reason: String)
         /// The Mac reported an error (a refused paste, an unknown tab).
         case error(String)
+        /// A watched tab's agent session changed (`agentView(tab:)`).
+        case agent(tab: String)
         /// The connection ended; nil reason when `disconnect()` asked.
         case disconnected(reason: String?)
     }
@@ -79,6 +81,13 @@ public final class MacConnection: @unchecked Sendable {
     private var _ackInterval: TimeInterval = 0.05
     private var _onEvent: (@Sendable (Event) -> Void)?
     private var _reattachLostStreams = true
+    /// Tabs whose agent session this phone watches: watched again on
+    /// every connection (the Mac answers with the whole session).
+    private var watched: Set<String> = []
+    private var agentViews: [String: Link.Agent.View] = [:]
+    /// Agent actions waiting for the Mac's answer, by action id.
+    private var actions: [UInt32: CheckedContinuation<String?, Error>] = [:]
+    private var nextActionID: UInt32 = 1
 
     public init(phoneKey: Curve25519.KeyAgreement.PrivateKey, macKey: Curve25519.KeyAgreement.PublicKey,
                 hello: Link.Hello) {
@@ -140,16 +149,27 @@ public final class MacConnection: @unchecked Sendable {
         let (channel, welcome) = try await Self.handshake(
             over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello,
             timeout: timeout)
-        let (generation, lost): (Int, [Stream]) = locked {
+        let (generation, lost, orphaned): (Int, [Stream], [CheckedContinuation<String?, Error>]) = locked {
             self.channel?.close()
             self.channel = channel
             self.generation += 1
+            // Actions sent on the connection this one replaces get no
+            // answer.
+            let orphaned = Array(actions.values)
+            actions.removeAll()
             // Streams the Mac didn't resume are gone on its side.
             let lost = streams.values.filter { !welcome.resumed.contains($0.id) }
             for stream in lost { streams.removeValue(forKey: stream.id) }
-            return (self.generation, _reattachLostStreams ? lost.filter { !$0.closed && $0.detached == nil } : [])
+            return (self.generation, _reattachLostStreams ? lost.filter { !$0.closed && $0.detached == nil } : [],
+                    orphaned)
+        }
+        for continuation in orphaned {
+            continuation.resume(throwing: Failure("the connection to the Mac dropped before it answered"))
         }
         try await channel.send(.control(.ready))
+        for tab in locked({ watched.sorted() }) {
+            try await channel.send(.control(.watch(tab: tab)))
+        }
         Task { await self.receive(on: channel, generation: generation) }
         Task { await self.acknowledge(on: channel, generation: generation) }
         emit(.connected)
@@ -207,7 +227,62 @@ public final class MacConnection: @unchecked Sendable {
             generation += 1
             return true
         }
+        failActions()
         if closed { emit(.disconnected(reason: nil)) }
+    }
+
+    // MARK: Agent sessions
+
+    /// Follow a tab's agent session (`agentView(tab:)`, `.agent` events),
+    /// now and on every later connection.
+    public func watch(tab: String) async throws {
+        locked { _ = watched.insert(tab) }
+        try await send(.watch(tab: tab))
+    }
+
+    public func unwatch(tab: String) async throws {
+        locked {
+            watched.remove(tab)
+            agentViews.removeValue(forKey: tab)
+        }
+        try await send(.unwatch(tab: tab))
+    }
+
+    public var watchedTabs: Set<String> { locked { watched } }
+
+    public func agentView(tab: String) -> Link.Agent.View? { locked { agentViews[tab] } }
+
+    /// Ask the Mac to act on an agent session. Returns nil when done, or
+    /// the Mac's reason for refusing; throws when the connection is down
+    /// or drops before the answer (the action may or may not have
+    /// happened).
+    public func perform(_ action: Link.Agent.Action) async throws -> String? {
+        guard let channel = locked({ channel }) else { throw Failure("not connected") }
+        let id: UInt32 = locked {
+            while actions[nextActionID] != nil || nextActionID == 0 { nextActionID &+= 1 }
+            defer { nextActionID &+= 1 }
+            return nextActionID
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            locked { actions[id] = continuation }
+            Task {
+                do {
+                    try await channel.send(.control(.act(id: id, action: action)))
+                } catch {
+                    locked { actions.removeValue(forKey: id) }?.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func failActions() {
+        let pending = locked {
+            defer { actions.removeAll() }
+            return Array(actions.values)
+        }
+        for continuation in pending {
+            continuation.resume(throwing: Failure("the connection to the Mac dropped before it answered"))
+        }
     }
 
     // MARK: Streams
@@ -260,7 +335,10 @@ public final class MacConnection: @unchecked Sendable {
                     self.generation += 1
                     return true
                 }
-                if current { emit(.disconnected(reason: Self.describe(error))) }
+                if current {
+                    failActions()
+                    emit(.disconnected(reason: Self.describe(error)))
+                }
                 return
             }
             let event: Event? = locked {
@@ -274,6 +352,14 @@ public final class MacConnection: @unchecked Sendable {
                 case .control(.detached(let id, let reason)):
                     streams[id]?.detached = reason
                     return .detached(stream: id, reason: reason)
+                case .control(.agent(let update)):
+                    // Late updates for a tab no longer watched are stale.
+                    guard watched.contains(update.tab) else { return nil }
+                    agentViews[update.tab, default: Link.Agent.View()].apply(update)
+                    return .agent(tab: update.tab)
+                case .control(.acted(let id, let error)):
+                    actions.removeValue(forKey: id)?.resume(returning: error)
+                    return nil
                 case .control(let other):
                     return .error("unexpected message from the Mac: \(other)")
                 case .frame(let frame):
