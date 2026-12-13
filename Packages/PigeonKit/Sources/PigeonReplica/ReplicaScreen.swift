@@ -33,8 +33,10 @@ public struct ScreenFrame: Equatable, Sendable {
         /// The grapheme cluster; empty for a blank cell and for the second
         /// half of a wide character.
         public var text: String
-        /// Columns the text covers: 1, 2 for a wide character, 0 for the
-        /// spacer after one (nothing to draw but its background).
+        /// Columns the text covers: 1, 2 for a wide character, 0 for a
+        /// spacer (nothing to draw but its background): after a wide
+        /// character, or at the end of a soft-wrapped row whose next wide
+        /// character didn't fit.
         public var width: UInt8
         /// nil: the terminal's default.
         public var foreground: Color?
@@ -61,7 +63,14 @@ public struct ScreenFrame: Equatable, Sendable {
     /// The captured rows, top to bottom: `rowsAbove` rows of scrollback
     /// above the viewport (overscan), then the viewport's rows.
     public var rows: [[Cell]]
+    /// Per row: whether it soft-wraps into the next one (the line went on
+    /// past the right edge). Rows joined by these are the lines programs
+    /// printed, which is what reflowing rewraps.
+    public var wraps: [Bool]
     public var rowsAbove: Int
+    /// The alternate screen is showing (vim, htop, less): drawn for the
+    /// grid's exact size, not reflowed.
+    public var alternateScreen: Bool
     public var background: Color
     public var foreground: Color
     /// nil: draw the cursor in the foreground color.
@@ -71,7 +80,7 @@ public struct ScreenFrame: Equatable, Sendable {
     public var scrollbar: ReplicaTerminal.Scrollbar
 
     public static let empty = ScreenFrame(
-        cols: 0, rows: [], rowsAbove: 0, background: Color(r: 0, g: 0, b: 0),
+        cols: 0, rows: [], wraps: [], rowsAbove: 0, alternateScreen: false, background: Color(r: 0, g: 0, b: 0),
         foreground: Color(r: 255, g: 255, b: 255), cursorColor: nil, cursor: nil,
         scrollbar: .init(total: 0, offset: 0, length: 0))
 
@@ -203,7 +212,9 @@ public final class ReplicaScreen {
             next.cols = Int(cols)
             next.rowsAbove = above
             next.rows = Array(repeating: Array(repeating: .blank, count: Int(cols)), count: Int(rows) + above)
+            next.wraps = Array(repeating: false, count: Int(rows) + above)
         }
+        next.alternateScreen = replica.isAlternateScreen
 
         var colors = GhosttyRenderStateColors()
         colors.size = MemoryLayout<GhosttyRenderStateColors>.size
@@ -232,6 +243,12 @@ public final class ReplicaScreen {
             guard ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells) == GHOSTTY_SUCCESS
             else { continue }
             next.rows[y] = readRow(rowCells, cols: Int(cols), palette: palette)
+            var raw: GhosttyRow = 0
+            var wraps = false
+            if ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw) == GHOSTTY_SUCCESS {
+                _ = ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wraps)
+            }
+            next.wraps[y] = wraps
         }
 
         next.cursor = Self.cursor(renderState, cols: Int(cols), rows: Int(rows))
@@ -258,7 +275,7 @@ public final class ReplicaScreen {
                 _ = ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide)
                 switch wide {
                 case GHOSTTY_CELL_WIDE_WIDE: cell.width = 2
-                case GHOSTTY_CELL_WIDE_SPACER_TAIL: cell.width = 0
+                case GHOSTTY_CELL_WIDE_SPACER_TAIL, GHOSTTY_CELL_WIDE_SPACER_HEAD: cell.width = 0
                 default: cell.width = 1
                 }
             }

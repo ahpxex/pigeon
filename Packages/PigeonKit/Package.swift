@@ -52,6 +52,10 @@ let package = Package(
             name: "mirror-check",
             dependencies: ["CheckSupport", "PigeonReplica"]
         ),
+        .testTarget(
+            name: "PigeonReplicaTests",
+            dependencies: ["PigeonReplica"]
+        ),
         .executableTarget(
             name: "link-check",
             dependencies: [

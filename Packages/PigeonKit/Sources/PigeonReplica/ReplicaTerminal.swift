@@ -57,6 +57,22 @@ public final class ReplicaTerminal {
             throw Failure(description: "snapshot is not valid: \(decoded)")
         }
         handle = terminal
+        followHolds()
+    }
+
+    /// A blank terminal of the given size (tests and tools: a phone's
+    /// replica always starts from the Mac's snapshot).
+    public init(cols: UInt16, rows: UInt16) throws {
+        var terminal: GhosttyTerminal?
+        let created = ghostty_terminal_new(nil, &terminal, cols, rows)
+        guard created == GHOSTTY_SUCCESS, let terminal else {
+            throw Failure(description: "terminal \(cols)x\(rows): \(created)")
+        }
+        handle = terminal
+        followHolds()
+    }
+
+    private func followHolds() {
         _ = ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_USERDATA,
                                  UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque()))
         let onHold: GhosttyTerminalRenderHoldFn = { _, userdata, held in
@@ -83,6 +99,14 @@ public final class ReplicaTerminal {
         var mode = GhosttyTerminalModeConfig(mode: ghostty_mode_new(2026, false), value: false)
         guard ghostty_terminal_get(handle, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS else { return false }
         return mode.value
+    }
+
+    /// Whether the alternate screen (full-screen programs: vim, htop, less)
+    /// is showing. It has no scrollback, and its lines aren't reflowed.
+    public var isAlternateScreen: Bool {
+        var screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY
+        guard ghostty_terminal_get(handle, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS else { return false }
+        return screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
     }
 
     /// Where the viewport is in the scrollable area, in rows: `total` rows
