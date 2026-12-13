@@ -57,9 +57,73 @@ public final class ReplicaTerminal {
             throw Failure(description: "snapshot is not valid: \(decoded)")
         }
         handle = terminal
+        _ = ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_USERDATA,
+                                 UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque()))
+        let onHold: GhosttyTerminalRenderHoldFn = { _, userdata, held in
+            guard let userdata else { return }
+            let replica = Unmanaged<ReplicaTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            replica.holdHandler?(held)
+        }
+        _ = ghostty_terminal_set(handle, GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
+                                 unsafeBitCast(onHold, to: UnsafeRawPointer.self))
     }
 
     deinit { ghostty_terminal_free(handle) }
+
+    /// Called from `write` when a program starts (`true`) or ends (`false`)
+    /// a hold on the screen (synchronized output, mode 2026). When it
+    /// starts, the terminal holds exactly the frame the program wants left
+    /// on screen: capture it then (`ReplicaScreen` does). Runs inside
+    /// `write`; must not write to this terminal.
+    public var holdHandler: ((Bool) -> Void)?
+
+    /// Whether a program is holding the screen right now. A snapshot can be
+    /// cut in the middle of a hold, whose start was then never seen here.
+    public var isHolding: Bool {
+        var mode = GhosttyTerminalModeConfig(mode: ghostty_mode_new(2026, false), value: false)
+        guard ghostty_terminal_get(handle, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS else { return false }
+        return mode.value
+    }
+
+    /// Where the viewport is in the scrollable area, in rows: `total` rows
+    /// (scrollback plus screen), `offset` of the viewport's first row,
+    /// `length` rows visible. Without scrollback (the alternate screen)
+    /// total equals length.
+    public struct Scrollbar: Equatable, Sendable {
+        public var total: Int
+        public var offset: Int
+        public var length: Int
+        public var atBottom: Bool { offset + length >= total }
+
+        public init(total: Int, offset: Int, length: Int) {
+            self.total = total; self.offset = offset; self.length = length
+        }
+    }
+
+    public var scrollbar: Scrollbar {
+        var value = GhosttyTerminalScrollbar()
+        guard ghostty_terminal_get(handle, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &value) == GHOSTTY_SUCCESS else {
+            return Scrollbar(total: 0, offset: 0, length: 0)
+        }
+        return Scrollbar(total: Int(value.total), offset: Int(value.offset), length: Int(value.len))
+    }
+
+    /// Show the scrollable area from `row` (the `scrollbar.offset` space,
+    /// clamped). Local to this replica: the Mac's viewport doesn't move.
+    /// Output keeps arriving underneath; a viewport above the bottom stays
+    /// where it is, one at the bottom follows new output.
+    public func scroll(toRow row: Int) {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_ROW
+        behavior.value.row = max(0, row)
+        ghostty_terminal_scroll_viewport(handle, behavior)
+    }
+
+    public func scrollToBottom() {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM
+        ghostty_terminal_scroll_viewport(handle, behavior)
+    }
 
     /// Bytes the Mac terminal parsed, in order.
     public func write(_ bytes: Data) {
