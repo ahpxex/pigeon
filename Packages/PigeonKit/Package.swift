@@ -5,6 +5,8 @@ import PackageDescription
 // Mac. (The protocol itself is the PigeonLink package, which the Mac app
 // links; it must not depend on anything here.)
 //
+// - PigeonPhone: the phone's side of the link (connecting, resuming,
+//   applying and acknowledging frames, finding the Mac), on PigeonReplica.
 // - PigeonReplica: the phone's copy of a Mac terminal. Runs Ghostty's own
 //   VT core (libghostty-vt, built by scripts/build-ghostty-vt.sh into
 //   vendor/ghostty-vt-out), the same parser the Mac terminal uses, so a
@@ -15,6 +17,7 @@ let package = Package(
     platforms: [.macOS(.v13), .iOS(.v17)],
     products: [
         .library(name: "PigeonReplica", targets: ["PigeonReplica"]),
+        .library(name: "PigeonPhone", targets: ["PigeonPhone"]),
     ],
     dependencies: [
         .package(path: "../PigeonLink"),
@@ -27,6 +30,16 @@ let package = Package(
         .target(
             name: "PigeonReplica",
             dependencies: ["GhosttyVt"]
+        ),
+        // The phone's side of the link to a Mac (connection, resume, streams
+        // of replicas, acknowledgements, finding the Mac): the iPhone app and
+        // the stand-in phone (link-check) both run it.
+        .target(
+            name: "PigeonPhone",
+            dependencies: [
+                "PigeonReplica",
+                .product(name: "PigeonLink", package: "PigeonLink"),
+            ]
         ),
         // Test tooling for the Mac side (scripts/mirror-e2e.ts,
         // scripts/mobile-e2e.ts): a reference follower through the dev
@@ -42,7 +55,7 @@ let package = Package(
         .executableTarget(
             name: "link-check",
             dependencies: [
-                "CheckSupport", "PigeonReplica",
+                "CheckSupport", "PigeonReplica", "PigeonPhone",
                 .product(name: "PigeonLink", package: "PigeonLink"),
             ]
         ),
