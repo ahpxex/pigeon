@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AgentServer.shared.start()
         ActivityHooks.upgradeInstalledHooks()
         RemoteControl.shared.startIfEnabled()
+        MobileService.shared.startIfEnabled()
         TabTitleSummarizer.shared.start()
         #if PIGEON_DRIVER
         // Debug builds only; Release doesn't compile the driver

@@ -12,6 +12,8 @@ struct SettingsView: View {
                 .tabItem { Label("Terminal", systemImage: "terminal") }
             AgentSettingsTab()
                 .tabItem { Label("Agent", systemImage: "sparkles") }
+            MobileSettingsTab()
+                .tabItem { Label("iPhone", systemImage: "iphone") }
             AdvancedSettingsTab()
                 .tabItem { Label("Advanced", systemImage: "wrench.and.screwdriver") }
         }

@@ -106,6 +106,9 @@ final class TabManager: ObservableObject {
         registry.compactMap(\.value)
     }
 
+    /// Fires when a window's manager joins or leaves `all`.
+    static let registryChanged = PassthroughSubject<Void, Never>()
+
     /// The manager of the frontmost terminal window; app-scoped requests
     /// (menu items, the driver) act on it. keyWindow is nil while the app
     /// is inactive (e.g. driver requests from a background curl), so fall
@@ -168,6 +171,7 @@ final class TabManager: ObservableObject {
     init() {
         Self.registry.removeAll { $0.value == nil }
         Self.registry.append(WeakBox(value: self))
+        Self.registryChanged.send()
 
         let center = NotificationCenter.default
         center.addObserver(
@@ -373,6 +377,7 @@ final class TabManager: ObservableObject {
         tabs.removeAll()
         selectedTabID = nil
         Self.registry.removeAll { $0.value === self || $0.value == nil }
+        Self.registryChanged.send()
     }
 
     // MARK: Groups

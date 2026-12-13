@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// What each coding-agent session (pi / Claude Code / Codex running in a
@@ -72,7 +73,14 @@ final class AgentSessions {
     static let maxReplyLength = 20_000
     static let maxEvents = 500
 
-    private(set) var sessions: [String: Session] = [:]
+    private(set) var sessions: [String: Session] = [:] {
+        didSet { changes.send() }
+    }
+
+    /// Fires after any session or approval changes (on the main actor),
+    /// for views of the state that live outside SwiftUI (the phone's tab
+    /// list).
+    let changes = PassthroughSubject<Void, Never>()
     /// Surfaces whose agent was started by `pigeon new` and hasn't
     /// reported in yet, with when it was started — see
     /// ControlContext.key(). The first hook ends it, and so does time:
@@ -314,6 +322,7 @@ final class AgentSessions {
     }
 
     private func append(_ event: Event) {
+        defer { changes.send() }
         log.append(event)
         if log.count > Self.maxEvents { log.removeFirst(log.count - Self.maxEvents) }
         let pending = waiters

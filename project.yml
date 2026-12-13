@@ -29,6 +29,10 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.10.1
+  # The phone link (Noise channel, messages, pairing codes), shared with
+  # the iPhone app.
+  PigeonKit:
+    path: Packages/PigeonKit
 
 targets:
   Pigeon:
@@ -53,6 +57,9 @@ targets:
       - package: SwiftGitX
       # In-app self-update (non-App-Store): appcast + EdDSA signatures.
       - package: Sparkle
+      # The iPhone link: Settings → iPhone, Sources/Pigeon/Mobile.
+      - package: PigeonKit
+        product: PigeonLink
     info:
       path: Sources/Pigeon/Info.plist
       properties:
