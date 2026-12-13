@@ -1,4 +1,5 @@
 import AVFoundation
+import PigeonLink
 import SwiftUI
 import UIKit
 
@@ -26,6 +27,8 @@ struct PairingView: View {
                     Text("Paired with \(name)").font(.title3)
                     Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
                     Spacer()
+                case .confirm(let code):
+                    ConfirmPairing(code: code)
                 case .idle, .failed:
                     if case .failed(let message) = model.pairing {
                         Text(message)
@@ -72,6 +75,40 @@ struct PairingView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
         }
+    }
+}
+
+/// Asks before pairing from a link that came from outside the app: shows
+/// who the link says the Mac is and the fingerprint of its key, which the
+/// Mac prints under its pairing code.
+private struct ConfirmPairing: View {
+    @EnvironmentObject private var model: AppModel
+    let code: PairingCode
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "desktopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
+            Text("Pair with “\(code.name)”?").font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            VStack(spacing: 4) {
+                Text(code.fingerprint).font(.body.monospaced())
+                Text("The Mac shows this under its pairing code. Pair only if it matches.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            Text("A paired Mac receives everything you type in its terminals here.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button("Cancel", role: .cancel) { model.pairing = .idle }
+                    .buttonStyle(.bordered)
+                Button("Pair") { Task { await model.confirmPairing() } }
+                    .buttonStyle(.borderedProminent)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
     }
 }
 

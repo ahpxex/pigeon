@@ -47,7 +47,10 @@ struct HomeView: View {
                 }
             }
         }
-        .sheet(isPresented: $model.showPairing) {
+        .sheet(isPresented: $model.showPairing, onDismiss: {
+            // Dismissed without an answer: the offered code is declined.
+            if case .confirm = model.pairing { model.pairing = .idle }
+        }) {
             PairingView()
         }
     }

@@ -10,7 +10,7 @@ struct PigeonMobileApp: App {
             HomeView()
                 .environmentObject(model)
                 .onOpenURL { url in
-                    Task { await model.pair(link: url.absoluteString) }
+                    model.offer(link: url.absoluteString)
                 }
                 .task { Automation.start(model: model) }
                 .onChange(of: scenePhase) { _, phase in

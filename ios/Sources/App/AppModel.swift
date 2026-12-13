@@ -26,6 +26,9 @@ final class AppModel: ObservableObject {
         case working(String)
         case failed(String)
         case paired(String)
+        /// A code that arrived as a link from outside the app, waiting for
+        /// the user to say it's their Mac.
+        case confirm(PairingCode)
     }
 
     private var active = false
@@ -54,13 +57,41 @@ final class AppModel: ObservableObject {
 
     // MARK: Pairing
 
-    /// A `pigeon://pair?…` link from the Mac's code.
+    /// A `pigeon://pair?…` link opened from outside the app (another app,
+    /// a web page, the Camera app). Anything can open such a link, and a
+    /// phone paired with a stranger's "Mac" would send it what the user
+    /// types, so it only asks: the user confirms (`confirmPairing`) after
+    /// comparing the name and fingerprint with their Mac's.
+    func offer(link: String) {
+        guard let code = parse(link) else { return }
+        pairing = .confirm(code)
+        showPairing = true
+    }
+
+    /// Pair with the code the user is confirming.
+    func confirmPairing() async {
+        guard case .confirm(let code) = pairing else { return }
+        await pair(code: code)
+    }
+
+    /// A code the user scanned or pasted in the pairing screen: that is
+    /// the user's own act, so it pairs right away.
     func pair(link: String) async {
+        guard let code = parse(link) else { return }
+        await pair(code: code)
+    }
+
+    private func parse(_ link: String) -> PairingCode? {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let code = try? PairingCode(url: url) else {
             pairing = .failed("That isn't a Pigeon pairing code. On the Mac: Settings → iPhone → Pair an iPhone.")
-            return
+            showPairing = true
+            return nil
         }
+        return code
+    }
+
+    private func pair(code: PairingCode) async {
         showPairing = true
         pairing = .working("Looking for \(code.name)…")
         let phoneKey = Curve25519.KeyAgreement.PrivateKey()
