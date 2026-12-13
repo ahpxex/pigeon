@@ -8,6 +8,9 @@ final class TerminalTab: Identifiable, ObservableObject {
     let id = UUID()
     let surfaceView: Ghostty.SurfaceView
 
+    /// Viewers mirroring this terminal (phones). Idle until one subscribes.
+    lazy var broadcast = TerminalBroadcast(surfaceView: surfaceView)
+
     /// User-assigned name. When set it wins over the shell-reported title.
     @Published var customTitle: String?
 

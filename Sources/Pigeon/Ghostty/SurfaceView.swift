@@ -152,7 +152,22 @@ extension Ghostty {
         }
 
         deinit {
+            mirror?.invalidate()
             if let surface { ghostty_surface_free(surface) }
+        }
+
+        /// The kernel change feed, while something (a phone) mirrors this
+        /// terminal. Weak: its owner decides how long it lives; the view
+        /// only has to stop it before the surface goes away.
+        private weak var mirror: SurfaceMirror?
+
+        /// Start the change feed; nil when the surface is gone or a feed
+        /// is already running (one per surface, shared by its owner).
+        func startMirror(handler: @escaping (SurfaceMirror.Event) -> Void) -> SurfaceMirror? {
+            guard let surface, mirror == nil else { return nil }
+            let started = SurfaceMirror(surface: surface, handler: handler)
+            mirror = started
+            return started
         }
 
         /// Tear down the kernel surface (killing the shell) right now.
@@ -161,6 +176,7 @@ extension Ghostty {
         /// close-last-tab → quit path checks the kernel synchronously.
         func shutdownSurface() {
             guard let surface else { return }
+            mirror?.invalidate()
             ghostty_surface_free(surface)
             self.surface = nil
         }
