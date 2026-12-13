@@ -7,9 +7,10 @@ import UIKit
 /// The scroll view's content is the whole scrollback in rewrapped rows,
 /// but only the capture around the visible part is known exactly; the
 /// rest is estimated (rows per source row, measured at the live end).
-/// Scrolled up, the place is the replica's viewport (the VT core keeps it
-/// on its rows while output arrives) plus `sub` rewrapped rows and `frac`
-/// points: every frame puts the content offset back on that place, so
+/// Scrolled up, the place — the row at the top of the readable part,
+/// below the navigation bar — is the replica's viewport (the VT core
+/// keeps it on its rows while output arrives) plus `sub` rewrapped rows
+/// and `frac` points: every frame puts the content offset back on that place, so
 /// estimates changing above it never move what is on screen. At the end,
 /// the view follows new output, with the last row with content (or the
 /// cursor) at the bottom — or, when what is on the Mac's screen is
@@ -97,8 +98,9 @@ extension TerminalView {
         var y = maxOffsetY
         if !fit.following {
             let anchored = CGFloat(fit.placement.rowsAbove + layout.anchor + fit.sub) * height + fit.frac
+                - contentInset.top
             if anchored < maxOffsetY - height / 2 {
-                y = max(0, anchored)
+                y = max(minOffsetY, anchored)
             } else {
                 // Scrolled back down to the end (the content shrank, or
                 // the place reached it): follow again.
@@ -179,9 +181,9 @@ extension TerminalView {
         if fit.following {
             refresh = true
         } else {
-            let position = contentOffset.y / height
+            let position = max(0, readableTop) / height
             let row = Int(floor(position)) - fit.placement.rowsAbove
-            fit.frac = contentOffset.y - floor(position) * height
+            fit.frac = max(0, readableTop) - floor(position) * height
             let bar = layout.frame.scrollbar
             // The lowest row a viewport stays pinned at: one at the very
             // bottom would follow the output.
@@ -224,7 +226,7 @@ extension TerminalView {
         let size = min(max(size.rounded(), FitState.fontSizes.lowerBound), FitState.fontSizes.upperBound)
         guard size != fit.metrics.size else { return }
         if !fit.following, let layout = fit.layout, fit.metrics.height > 0 {
-            let row = Int(floor(contentOffset.y / fit.metrics.height)) - fit.placement.rowsAbove
+            let row = Int(floor(readableTop / fit.metrics.height)) - fit.placement.rowsAbove
             let bar = layout.frame.scrollbar
             if let anchor = layout.anchor(forRow: row, highest: max(0, bar.total - bar.length - 1)) {
                 fit.wantedRow = anchor.sourceRow

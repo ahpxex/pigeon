@@ -14,7 +14,10 @@ final class KeyboardBar: UIInputView {
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
+        // The height comes from the constraints (the row above the safe
+        // area's bottom), as the system lays the bar out where it shows
+        // it: over the keyboard, or at the bottom of the screen.
+        autoresizingMask = .flexibleHeight
         let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -24,14 +27,17 @@ final class KeyboardBar: UIInputView {
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
+        // Within the safe area: without a software keyboard (a hardware
+        // one is attached) the bar sits at the bottom of the screen, over
+        // the home indicator and between the rounded corners.
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(equalToConstant: 46),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -6),
+            scroll.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
+            scroll.heightAnchor.constraint(equalToConstant: Self.rowHeight),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -10),
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 6),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -6),
             stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, constant: -12),
@@ -64,6 +70,11 @@ final class KeyboardBar: UIInputView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private static let rowHeight: CGFloat = 46
+
+    // No height of its own: the constraints give it.
+    override var intrinsicContentSize: CGSize { .zero }
+
     /// Control/Option latched for the next key (shown, not consumed).
     var latched: Link.Key.Mods {
         var mods: Link.Key.Mods = []
@@ -79,6 +90,21 @@ final class KeyboardBar: UIInputView {
         guard let button = findButton("bar-\(id)") else { return false }
         button.sendActions(for: .touchUpInside)
         return true
+    }
+
+    /// Where the bar and its first and last buttons are on screen (for
+    /// automation: they must be on it, clear of the home indicator).
+    var screenFrames: [String: [Double]] {
+        func onScreen(_ view: UIView) -> [Double] {
+            guard let window = view.window else { return [] }
+            let rect = view.convert(view.bounds, to: window.screen.coordinateSpace)
+            return [rect.minX, rect.minY, rect.width, rect.height].map(Double.init)
+        }
+        var frames = ["bar": onScreen(self)]
+        if let first = findButton("bar-esc") { frames["first"] = onScreen(first) }
+        if let last = findButton("bar-tab") { frames["second"] = onScreen(last) }
+        frames["safeArea"] = [safeAreaInsets.top, safeAreaInsets.left, safeAreaInsets.bottom, safeAreaInsets.right].map(Double.init)
+        return frames
     }
 
     /// Control/Option latched for the next key, released by using them.

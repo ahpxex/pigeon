@@ -130,7 +130,7 @@ extension TerminalView {
         layoutGrid()
         let anchored = CGPoint(x: anchor.x * contentSize.width, y: anchor.y * contentSize.height)
         contentOffset = CGPoint(x: max(0, min(anchored.x - point.x, maxOffsetX)),
-                                y: max(0, min(anchored.y - point.y, maxOffsetY)))
+                                y: max(minOffsetY, min(anchored.y - point.y, maxOffsetY)))
         canvas.show(grid.screen, metrics: grid.metrics)
         refresh = true
     }

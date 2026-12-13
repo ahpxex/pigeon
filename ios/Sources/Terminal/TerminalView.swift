@@ -63,6 +63,11 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     var grid = GridState()
     var fit = FitState()
 
+    /// The terminal's background, for what surrounds the view (the bars
+    /// above it, the status bar, the keyboard): called when it changes.
+    var onBackground: ((UIColor) -> Void)?
+    private var shownBackground: ScreenFrame.Color?
+
     private var screenVersion = -1
     private var holding = false
     /// Something besides new frames needs a fresh frame: a scroll, a
@@ -123,11 +128,16 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         return Int(ceil(bounds.height / height))
     }
 
-    /// The height content can be read in: the view runs under the home
-    /// indicator (the terminal's background fills it), but the live end
-    /// stops above it.
-    var readableHeight: CGFloat { bounds.height - contentInset.bottom }
-    var maxOffsetY: CGFloat { max(0, contentSize.height + contentInset.bottom - bounds.height) }
+    /// The part content can be read in. The view runs under the
+    /// navigation bar and the home indicator (the terminal's background
+    /// fills the whole screen, and scrolled text passes under the bar),
+    /// but the first row stops below the bar and the live end above the
+    /// indicator: the content insets are the safe area.
+    var readableHeight: CGFloat { bounds.height - contentInset.top - contentInset.bottom }
+    /// The content y at the top of the readable part.
+    var readableTop: CGFloat { contentOffset.y + contentInset.top }
+    var minOffsetY: CGFloat { -contentInset.top }
+    var maxOffsetY: CGFloat { max(minOffsetY, contentSize.height + contentInset.bottom - bounds.height) }
     var maxOffsetX: CGFloat { max(0, contentSize.width - bounds.width) }
 
     private func tick() {
@@ -160,7 +170,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         }
         guard next.version != screenVersion || forced else { return }
         screenVersion = next.version
-        backgroundColor = UIColor(next.frame.background)
+        if next.frame.background != shownBackground {
+            shownBackground = next.frame.background
+            themeChanged(UIColor(next.frame.background))
+        }
         switch shownLayout {
         case .grid: showGrid(next.frame)
         case .fit: showFit(next.frame)
@@ -168,13 +181,29 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         Automation.terminalDrew(self, frame: next.frame)
     }
 
+    /// The view, the keyboard and the bar above it take the terminal's
+    /// light or dark: a light keyboard under a dark terminal (or the
+    /// other way round) is a band that belongs to neither.
+    private func themeChanged(_ background: UIColor) {
+        backgroundColor = background
+        let style: UIUserInterfaceStyle = background.isDark ? .dark : .light
+        keyboardBar.overrideUserInterfaceStyle = style
+        let appearance: UIKeyboardAppearance = style == .dark ? .dark : .light
+        if keyboardAppearance != appearance {
+            keyboardAppearance = appearance
+            if isFirstResponder { reloadInputViews() }
+        }
+        onBackground?(background)
+    }
+
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
-        // With the keyboard up the view ends above it: nothing to keep
-        // clear of.
-        if contentInset.bottom != safeAreaInsets.bottom {
-            contentInset.bottom = safeAreaInsets.bottom
-            verticalScrollIndicatorInsets.bottom = safeAreaInsets.bottom
+        // The bars above; below, the home indicator (with the keyboard up
+        // the view ends above it: nothing to keep clear of).
+        let insets = UIEdgeInsets(top: safeAreaInsets.top, left: 0, bottom: safeAreaInsets.bottom, right: 0)
+        if contentInset != insets {
+            contentInset = insets
+            verticalScrollIndicatorInsets = insets
             refresh = true
         }
     }
@@ -201,13 +230,13 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         grid.revealUntil = 0
     }
 
-    /// The row at the top of the visible area (scrollback rows in the
+    /// The row at the top of the readable part (scrollback rows in the
     /// grid, rewrapped rows when fitted), and whether the view follows
     /// new output.
     var scrollPosition: (topRow: Int, following: Bool) {
         switch shownLayout {
-        case .grid: return (grid.metrics.height > 0 ? Int((contentOffset.y / grid.metrics.height).rounded()) : 0, grid.follow)
-        case .fit: return (fit.metrics.height > 0 ? Int((contentOffset.y / fit.metrics.height).rounded()) : 0, fit.following)
+        case .grid: return (grid.metrics.height > 0 ? Int((readableTop / grid.metrics.height).rounded()) : 0, grid.follow)
+        case .fit: return (fit.metrics.height > 0 ? Int((readableTop / fit.metrics.height).rounded()) : 0, fit.following)
         }
     }
 
@@ -216,7 +245,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     func scroll(toTopRow row: Int) {
         let height = shownLayout == .grid ? grid.metrics.height : fit.metrics.height
         guard height > 0 else { return }
-        let y = max(0, min(CGFloat(row) * height, maxOffsetY))
+        let y = max(minOffsetY, min(CGFloat(row) * height - contentInset.top, maxOffsetY))
         setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
     }
 
@@ -224,7 +253,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     func scroll(byRows rows: Int) {
         let height = shownLayout == .grid ? grid.metrics.height : fit.metrics.height
         guard height > 0 else { return }
-        let y = max(0, min(contentOffset.y + CGFloat(rows) * height, maxOffsetY))
+        let y = max(minOffsetY, min(contentOffset.y + CGFloat(rows) * height, maxOffsetY))
         setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
     }
 
@@ -252,6 +281,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     /// The keyboard bar's latched modifiers, and tapping its buttons
     /// (`KeyboardBar.press`), for automation.
     var latchedModifiers: Link.Key.Mods { keyboardBar.latched }
+    var keyboardBarFrames: [String: [Double]] { keyboardBar.screenFrames }
     @discardableResult
     func pressBarButton(_ id: String) -> Bool { keyboardBar.press(id) }
 

@@ -243,9 +243,10 @@ enum Automation {
     private static func fitReport(_ view: TerminalView) -> [String: Any]? {
         guard view.shownLayout == .fit, let layout = view.fit.layout else { return nil }
         let height = max(view.fit.metrics.height, 1)
-        // Every row any part of which is visible.
-        let top = Int(floor(view.contentOffset.y / height)) - view.fit.placement.rowsAbove
-        let bottom = Int(ceil((view.contentOffset.y + view.bounds.height) / height)) - view.fit.placement.rowsAbove
+        // Every row any part of which is readable (below the bars, above
+        // the home indicator).
+        let top = Int(floor(view.readableTop / height)) - view.fit.placement.rowsAbove
+        let bottom = Int(ceil((view.readableTop + view.readableHeight) / height)) - view.fit.placement.rowsAbove
         let shown = layout.slice(from: top, to: bottom)
         var fit: [String: Any] = [
             "cols": view.fit.cols, "fontSize": Double(view.fit.metrics.size),
@@ -294,6 +295,8 @@ enum Automation {
                 "visibleX": Double(terminal.zoomState.visible.minX), "visibleWidth": Double(terminal.zoomState.visible.width),
                 "cellWidth": Double(terminal.zoomState.contentWidth) / Double(max(1, lastCols)),
                 "bottom": Double(frame.maxY - terminal.contentInset.bottom), "keyboardTop": keyboardTop.map(Double.init) as Any,
+                "keyboardBar": terminal.isFirstResponder ? terminal.keyboardBarFrames : [:],
+                "readableTop": Double(frame.minY + terminal.contentInset.top),
             ]
         } else {
             state["terminal"] = nil
