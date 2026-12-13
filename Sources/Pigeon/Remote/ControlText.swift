@@ -23,10 +23,15 @@ enum ControlText {
                                            dialogs: \(ControlKeys.names)
           pigeon new <dir> <claude|codex|pi>   Open a tab in <dir> and start that agent.
 
-        Approvals (an agent asking to run a tool)
-          pigeon approvals                 Pending requests, with ids.
-          pigeon approve <request-id>
-          pigeon deny <request-id> [reason]   The reason is shown to the agent.
+        Approvals (an agent asking to run a tool, asking you questions, or showing a plan)
+          pigeon approvals                 Pending requests, with ids, shown in full.
+          pigeon approve <request-id>      Allow the tool / approve the plan.
+          pigeon deny <request-id> [reason]   The reason is shown to the agent (for a plan:
+                                           what to change).
+          pigeon answer <request-id> <answer>…   Answer Claude Code's questions: one quoted
+                                           argument per question, in order — an option's
+                                           number ("2"), several for multi-select ("1,3"),
+                                           its label, or your own words.
 
         Waiting
           pigeon events [--since N] [--wait SECONDS]
@@ -64,12 +69,12 @@ enum ControlText {
         } else {
             short = path
         }
-        return PermissionBroker.oneLine(short)
+        return VisibleText.oneLine(short)
     }
 
     /// Titles come from OSC 0/2 or the title model: one line, visible.
     static func title(_ tab: TerminalTab) -> String {
-        PermissionBroker.oneLine(tab.displayTitle)
+        VisibleText.oneLine(tab.displayTitle)
     }
 
     private static func state(_ tab: TerminalTab) -> AgentSessions.State? {
@@ -89,7 +94,7 @@ enum ControlText {
     /// people in terminals and by other agents, and neither should see
     /// live escape sequences or fake line structure.
     static func oneLine(_ text: String, max: Int = 240) -> String {
-        let flat = PermissionBroker.visible(text).split(whereSeparator: \.isNewline)
+        let flat = VisibleText.visible(text).split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -129,7 +134,7 @@ enum ControlText {
                 + "saying so, suspended, or running in the background); it can't be messaged\n"
         }
         for request in PermissionBroker.shared.requests(for: surfaceID) {
-            out += "  needs approval \(request.id): \(oneLine(request.summaryLine, max: 160))\n"
+            out += "  waiting for \(waitingFor(request)): \(oneLine(request.summaryLine, max: 160))\n"
         }
         if let attention = AgentSessions.shared.sessions[surfaceID]?.attention {
             out += "  waiting for the user: \(oneLine(attention, max: 160))\n"
@@ -186,10 +191,10 @@ enum ControlText {
     static func exchangeText(_ exchange: AgentSessions.Exchange, agent: String) -> String {
         var out = ""
         if let prompt = exchange.prompt {
-            out += "\n── \(time(exchange.startedAt)) user ──\n\(PermissionBroker.visible(prompt))\n"
+            out += "\n── \(time(exchange.startedAt)) user ──\n\(VisibleText.visible(prompt))\n"
         }
         if let reply = exchange.reply {
-            out += "\n── \(time(exchange.finishedAt ?? exchange.startedAt)) \(agent) ──\n\(PermissionBroker.visible(reply))\n"
+            out += "\n── \(time(exchange.finishedAt ?? exchange.startedAt)) \(agent) ──\n\(VisibleText.visible(reply))\n"
         } else if exchange.finishedAt == nil {
             out += "\n── \(agent) is still working on this ──\n"
         } else {
@@ -209,26 +214,63 @@ enum ControlText {
 
     // MARK: Approvals
 
+    /// "approval p1a2b3" / "an answer to p1a2b3" / "plan approval p1a2b3".
+    static func waitingFor(_ request: PermissionBroker.Request) -> String {
+        switch request.kind {
+        case .tool: return "approval \(request.id)"
+        case .questions: return "an answer to \(request.id)"
+        case .plan: return "plan approval \(request.id)"
+        }
+    }
+
+    /// The commands that answer `request`.
+    static func actionHint(_ request: PermissionBroker.Request) -> String {
+        let id = request.id
+        switch request.kind {
+        case .tool:
+            return "`pigeon approve \(id)` / `pigeon deny \(id) [reason]`"
+        case .questions(let form):
+            let example = form.questions.map { _ in "<answer>" }.joined(separator: " ")
+            return "`pigeon answer \(id) \(example)` / `pigeon deny \(id) [reason]`"
+        case .plan:
+            return "`pigeon approve \(id)` / `pigeon deny \(id) [what to change]`"
+        }
+    }
+
     static func approvalBlock(_ request: PermissionBroker.Request) -> String {
         let tab = TabManager.tab(agentSurfaceID: request.surfaceID)
-        var out = "\nApproval \(request.id) — \(agentName(request.source))"
+        let what: String
+        switch request.kind {
+        case .tool: what = "Approval"
+        case .questions: what = "Question"
+        case .plan: what = "Plan"
+        }
+        var out = "\n\(what) \(request.id) — \(agentName(request.source))"
         if let tab { out += " in [\(shortID(tab))] \(displayPath(tab.surfaceView.pwd))" }
         out += ", waiting since \(time(request.createdAt))\n"
         // The full input, never shortened: this is what gets approved.
-        out += "  \(request.tool) (\(request.input.count) characters, shown in full):\n"
+        switch request.kind {
+        case .tool:
+            out += "  \(request.tool) (\(request.input.count) characters, shown in full):\n"
+        case .questions(let form):
+            out += "  \(agentName(request.source)) asks \(form.questions.count == 1 ? "a question" : "\(form.questions.count) questions"):\n"
+        case .plan:
+            out += "  \(agentName(request.source)) wants to leave plan mode with this plan (Markdown, shown in full):\n"
+        }
         for line in request.input.components(separatedBy: "\n") {
             out += "    │ \(line)\n"
         }
         if let description = request.description {
             out += "  the agent's description (not verified): \(description)\n"
         }
-        out += "  → `pigeon approve \(request.id)` or `pigeon deny \(request.id) [reason]`\n"
+        out += "  → \(actionHint(request))\n"
         return out
     }
 
     static func approvalJSON(_ request: PermissionBroker.Request) -> [String: Any] {
-        [
+        var json: [String: Any] = [
             "id": request.id,
+            "kind": request.kind.name,
             "session": TabManager.tab(agentSurfaceID: request.surfaceID).map(shortID) ?? NSNull(),
             "agent": request.source,
             "tool": request.tool,
@@ -236,6 +278,50 @@ enum ControlText {
             "description": request.description ?? NSNull(),
             "created_at": iso(request.createdAt),
         ]
+        switch request.kind {
+        case .tool:
+            break
+        case .questions(let form):
+            json["questions"] = form.questions.map(questionJSON)
+        case .plan(let plan):
+            json["plan"] = plan.markdown.map(VisibleText.visible) ?? NSNull()
+            json["plan_file"] = plan.filePath.map(VisibleText.oneLine) ?? NSNull()
+        }
+        return json
+    }
+
+    /// A question as structured data (text made visible, like everything
+    /// else shown; `pigeon answer` takes answers by position).
+    private static func questionJSON(_ question: QuestionForm.Question) -> [String: Any] {
+        var json: [String: Any] = [
+            "question": VisibleText.visible(question.text),
+            "header": question.header.map(VisibleText.oneLine) ?? NSNull(),
+            "notes": question.notes.map(VisibleText.visible),
+        ]
+        switch question.input {
+        case .choice(let options, let multiSelect):
+            json["kind"] = "choice"
+            json["multi_select"] = multiSelect
+            json["options"] = options.map { option -> [String: Any] in
+                [
+                    "label": VisibleText.oneLine(option.label),
+                    "description": option.description.map(VisibleText.visible) ?? NSNull(),
+                    "preview": option.preview.map(VisibleText.visible) ?? NSNull(),
+                    "notes": option.notes.map(VisibleText.visible),
+                ]
+            }
+        case .text(let placeholder):
+            json["kind"] = "text"
+            json["placeholder"] = placeholder.map(VisibleText.oneLine) ?? NSNull()
+        case .number(let range):
+            json["kind"] = "number"
+            json["min"] = range.min
+            json["max"] = range.max
+            json["step"] = range.step ?? NSNull()
+            json["default"] = range.initial ?? NSNull()
+            json["unit"] = range.unit.map(VisibleText.oneLine) ?? NSNull()
+        }
+        return json
     }
 
     // MARK: Events
@@ -264,8 +350,17 @@ enum ControlText {
             return "\(prefix) needs input: \(text ?? "")"
         case .approval:
             let id = event.approvalID ?? "?"
-            return "\(prefix) needs approval \(id) — \(text ?? "") "
-                + "(`pigeon approve \(id)` / `pigeon deny \(id)`)"
+            switch event.approvalKind {
+            case "question":
+                return "\(prefix) asks \(id) — \(text ?? "") "
+                    + "(read it with `pigeon approvals`, then `pigeon answer \(id) …`)"
+            case "plan":
+                return "\(prefix) needs plan approval \(id) — \(text ?? "") "
+                    + "(read it with `pigeon approvals`, then `pigeon approve \(id)` / `pigeon deny \(id) [what to change]`)"
+            default:
+                return "\(prefix) needs approval \(id) — \(text ?? "") "
+                    + "(`pigeon approve \(id)` / `pigeon deny \(id)`)"
+            }
         case .approvalResolved:
             return "\(prefix) approval \(event.approvalID ?? "?") \(text ?? "")"
         case .ended:
@@ -282,6 +377,7 @@ enum ControlText {
             "kind": event.kind.rawValue,
             "text": event.text ?? NSNull(),
             "approval_id": event.approvalID ?? NSNull(),
+            "approval_kind": event.approvalKind ?? NSNull(),
         ]
     }
 

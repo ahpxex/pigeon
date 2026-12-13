@@ -31,13 +31,68 @@ final class PermissionBroker: ObservableObject {
         /// `key: value` line per argument. This is what gets approved, so
         /// it is never shortened; control characters are made visible
         /// (\u{1B} etc.) so nothing can hide or rewrite what is shown.
+        /// For a question or a plan: the whole form / plan as text.
         let input: String
         /// The model's own one-line description, when the host sent one.
         let description: String?
         let createdAt: Date
+        /// What answering it means. Questions and plans are Claude Code
+        /// tools whose permission prompt is the interaction itself; any
+        /// other request (or one of those this version can't parse) is a
+        /// plain tool approval.
+        var kind: Kind = .tool
+
+        enum Kind: Equatable {
+            case tool
+            case questions(QuestionForm)
+            case plan(PlanReview)
+
+            var name: String {
+                switch self {
+                case .tool: return "tool"
+                case .questions: return "question"
+                case .plan: return "plan"
+                }
+            }
+        }
+
+        /// A Claude Code question or plan this version couldn't parse: shown
+        /// the generic way, but a bare allow would be ignored (Claude Code
+        /// needs the answer in updatedInput), so it can only be answered in
+        /// the terminal — or denied.
+        var allowIsIgnored: Bool {
+            kind == .tool && source == ActivityHooks.Source.claudeCode.rawValue
+                && (tool == "AskUserQuestion" || tool == "ExitPlanMode")
+        }
+
+        /// Why `decision` can't answer this request, or nil when it can.
+        /// A question needs answers (a bare allow is ignored by Claude
+        /// Code), and only a question can be answered.
+        func problem(with decision: Decision) -> String? {
+            if decision == .allow, allowIsIgnored {
+                return "Pigeon can't read this \(tool) request as a form, and Claude Code ignores "
+                    + "a plain approval for it: answer it in the terminal, or deny it"
+            }
+            switch (decision, kind) {
+            case (.allow, .questions):
+                return "\(id) is a question, not an approval: answer it "
+                    + "(`pigeon answer \(id) …`, see `pigeon approvals`)"
+            case (.answer(let answers), .questions(let form)):
+                return form.problem(with: answers)
+            case (.answer, _):
+                return "\(id) isn't a question; approve or deny it"
+            default:
+                return nil
+            }
+        }
 
         /// One line for notifications only — says so when it is cut.
         var summaryLine: String {
+            switch kind {
+            case .questions(let form): return "\(tool): \(form.headline)"
+            case .plan(let plan): return "\(tool): \(plan.headline)"
+            case .tool: break
+            }
             let flat = input.replacingOccurrences(of: "\n", with: " ⏎ ")
             let head = flat.count > Self.summaryLimit
                 ? String(flat.prefix(Self.summaryLimit))
@@ -52,12 +107,15 @@ final class PermissionBroker: ObservableObject {
     enum Decision: Equatable {
         case allow
         case deny(reason: String?)
+        /// Answers to a question, keyed by question text.
+        case answer([String: String])
         /// No decision from Pigeon; the agent's own prompt decides.
         case release
 
         var label: String {
             switch self {
             case .allow: return "allowed"
+            case .answer: return "answered"
             case .deny: return "denied"
             case .release: return "handed back to the agent's prompt"
             }
@@ -116,11 +174,17 @@ final class PermissionBroker: ObservableObject {
         }
     }
 
-    /// Returns false when the request no longer exists (already decided).
+    /// Returns false when the request no longer exists (already decided)
+    /// or `decision` can't answer it (see `Request.problem(with:)`;
+    /// callers that report to someone check that first).
     @discardableResult
     func resolve(id: String, decision: Decision, by resolver: Resolver) -> Bool {
-        guard let continuation = continuations.removeValue(forKey: id) else { return false }
         let request = pending.first { $0.id == id }
+        if let request, let problem = request.problem(with: decision) {
+            Ghostty.logger.error("refused a decision for approval \(id, privacy: .public): \(problem, privacy: .public)")
+            return false
+        }
+        guard let continuation = continuations.removeValue(forKey: id) else { return false }
         pending.removeAll { $0.id == id }
         if let request {
             AgentSessions.shared.approvalResolved(request, decision: decision, by: resolver)
@@ -142,8 +206,29 @@ final class PermissionBroker: ObservableObject {
         // Every string that reaches the approver is made visible; the
         // one-line fields also lose their newlines so they can't fake
         // extra lines of input.
-        let tool = oneLine((json["tool_name"] as? String) ?? "tool")
+        let rawTool = (json["tool_name"] as? String) ?? "tool"
+        let tool = oneLine(rawTool)
         let source = (json["pigeon_source"] as? String) ?? (json["source"] as? String) ?? "agent"
+        if source == ActivityHooks.Source.claudeCode.rawValue,
+           let input = json["tool_input"] as? [String: Any] {
+            let kind: Request.Kind?
+            switch rawTool {
+            case "AskUserQuestion": kind = QuestionForm.parse(input).map(Request.Kind.questions)
+            case "ExitPlanMode": kind = PlanReview.parse(input).map(Request.Kind.plan)
+            default: kind = nil
+            }
+            if let kind {
+                let text: String
+                switch kind {
+                case .questions(let form): text = form.text
+                case .plan(let plan): text = plan.text
+                case .tool: text = ""
+                }
+                return Request(
+                    id: newID(), surfaceID: surfaceID, source: oneLine(source), tool: tool,
+                    input: text, description: nil, createdAt: Date(), kind: kind)
+            }
+        }
         guard let input = json["tool_input"] as? [String: Any] else {
             // Not an object (a bare string or array from some host or
             // version): shown whole. Dropping it would put an empty input
@@ -194,14 +279,6 @@ final class PermissionBroker: ObservableObject {
         }.joined(separator: "\n")
     }
 
-    /// `visible`, with line breaks shown as ⏎ — for fields that must stay
-    /// on one line.
-    static func oneLine(_ text: String) -> String {
-        visible(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            .replacingOccurrences(of: "\n", with: " ⏎ ")
-            .replacingOccurrences(of: "\t", with: " ")
-    }
-
     private static func text(of value: Any) -> String {
         if let string = value as? String { return string }
         if JSONSerialization.isValidJSONObject(value),
@@ -213,26 +290,9 @@ final class PermissionBroker: ObservableObject {
         return String(describing: value)
     }
 
-    /// Newlines and tabs stay; every other control, format or line/
-    /// paragraph-separator character (ESC, CR, backspace, bidi overrides,
-    /// U+2028, ...) is shown as \u{XXXX} so it can't move the cursor,
-    /// overwrite text, add lines or reorder what the approver sees.
-    static func visible(_ text: String) -> String {
-        var out = ""
-        for scalar in text.unicodeScalars {
-            let category = scalar.properties.generalCategory
-            // Zl/Zp (U+2028/U+2029) aren't control characters but render
-            // as line breaks in SwiftUI.
-            let hidden = category == .control || category == .format
-                || category == .lineSeparator || category == .paragraphSeparator
-            if hidden, scalar != "\n", scalar != "\t" {
-                out += String(format: "\\u{%04X}", scalar.value)
-            } else {
-                out.unicodeScalars.append(scalar)
-            }
-        }
-        return out
-    }
+    private static func oneLine(_ text: String) -> String { VisibleText.oneLine(text) }
+
+    private static func visible(_ text: String) -> String { VisibleText.visible(text) }
 
     /// Short, typeable id ("p" + 5 hex digits), unique among pending.
     private static func newID() -> String {

@@ -36,9 +36,10 @@ enum ControlCommands {
 
     /// Commands that end in free text, and the word (counting the command
     /// as word 0) where it starts: `send <session> <message…>`, `deny <id>
-    /// [reason…]`. From there on every argument is text, taken as given —
-    /// a message mentioning `--force` must reach the agent unchanged.
-    private static let freeTextStart: [String: Int] = ["send": 2, "deny": 2]
+    /// [reason…]`, `answer <id> <answer…>`. From there on every argument
+    /// is text, taken as given — a message mentioning `--force` must reach
+    /// the agent unchanged.
+    private static let freeTextStart: [String: Int] = ["send": 2, "deny": 2, "answer": 2]
 
     struct ParseError: Error {
         var message: String
@@ -130,6 +131,8 @@ enum ControlCommands {
             return context.decide(allow: true)
         case "deny":
             return context.decide(allow: false)
+        case "answer":
+            return context.answer()
         case "events":
             return await context.events()
         case "new":
@@ -345,8 +348,8 @@ struct ControlContext {
 
         let surfaceID = tab.surfaceView.agentSurfaceID
         if let request = broker.requests(for: surfaceID).first {
-            return .fail(409, "\(ControlText.shortID(tab)) is waiting for approval \(request.id) — "
-                + "answer it first (`pigeon approve \(request.id)` / `pigeon deny \(request.id)`).")
+            return .fail(409, "\(ControlText.shortID(tab)) is waiting for \(ControlText.waitingFor(request)) — "
+                + "answer it first (\(ControlText.actionHint(request))).")
         }
         if let attention = store.sessions[surfaceID]?.attention {
             return .fail(409, "\(ControlText.shortID(tab)) is waiting on a prompt (\(attention)); typed text "
@@ -413,11 +416,47 @@ struct ControlContext {
         let reason = invocation.words.dropFirst().joined(separator: " ")
         let decision: PermissionBroker.Decision = allow
             ? .allow : .deny(reason: reason.isEmpty ? nil : reason)
+        if let problem = request.problem(with: decision) { return .fail(400, problem) }
         guard broker.resolve(id: id, decision: decision, by: .remote) else {
             return .fail(404, "approval '\(id)' was answered meanwhile")
         }
-        let verb = allow ? "Allowed" : "Denied"
+        let verb: String
+        switch (allow, request.kind) {
+        case (true, .plan): verb = "Approved the plan"
+        case (true, _): verb = "Allowed"
+        case (false, .plan): verb = "Sent back the plan"
+        case (false, .questions): verb = "Declined to answer"
+        case (false, .tool): verb = "Denied"
+        }
         return .ok("\(verb) \(id) (\(request.summaryLine)).\n")
+    }
+
+    /// `pigeon answer <id> <answer>…`: one argument per question, in order.
+    func answer() -> Response {
+        if let refusal = refuseInsidePigeon() { return refusal }
+        guard let id = invocation.words.first?.lowercased() else {
+            return .fail(400, "usage: pigeon answer <id> <answer> [<answer> …] (one per question)")
+        }
+        guard let request = broker.request(id: id) else {
+            return .fail(404, "no pending question '\(id)' (already answered or withdrawn). See `pigeon approvals`.")
+        }
+        guard case .questions(let form) = request.kind else {
+            return .fail(400, "\(id) isn't a question; use `pigeon approve` or `pigeon deny`")
+        }
+        let answers: [String: String]
+        do {
+            answers = try form.answers(fromArguments: Array(invocation.words.dropFirst()))
+        } catch {
+            return .fail(400, "\(error.message). The questions:\n" + form.text)
+        }
+        guard broker.resolve(id: id, decision: .answer(answers), by: .remote) else {
+            return .fail(404, "question '\(id)' was answered meanwhile")
+        }
+        var out = "Answered \(id):\n"
+        for question in form.questions {
+            out += "  \(VisibleText.oneLine(question.text)) → \(VisibleText.oneLine(answers[question.text] ?? ""))\n"
+        }
+        return .ok(out)
     }
 
     func newSession() -> Response {

@@ -63,6 +63,8 @@ final class AgentSessions {
         let kind: Kind
         let text: String?
         var approvalID: String?
+        /// tool | question | plan (PermissionBroker.Request.Kind.name)
+        var approvalKind: String?
     }
 
     static let maxExchanges = 20
@@ -239,6 +241,7 @@ final class AgentSessions {
     func approvalRequested(_ request: PermissionBroker.Request) {
         var event = makeEvent(.approval, surfaceID: request.surfaceID, text: request.summaryLine)
         event.approvalID = request.id
+        event.approvalKind = request.kind.name
         append(event)
     }
 
@@ -251,6 +254,7 @@ final class AgentSessions {
             .approvalResolved, surfaceID: request.surfaceID,
             text: "\(decision.label) \(resolver.label)")
         event.approvalID = request.id
+        event.approvalKind = request.kind.name
         append(event)
     }
 

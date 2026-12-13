@@ -68,7 +68,7 @@ extension AgentServer {
             let pending = PermissionBroker.makeRequest(json: json, surfaceID: surfaceID)
             self.withdrawOnDisconnect(connection, requestID: pending.id)
             let decision = await PermissionBroker.shared.hold(pending)
-            self.respond(connection, decision: decision)
+            self.respond(connection, decision: decision, for: pending)
         }
     }
 
@@ -85,23 +85,52 @@ extension AgentServer {
         }
     }
 
-    private func respond(_ connection: NWConnection, decision: PermissionBroker.Decision) {
+    private func respond(
+        _ connection: NWConnection, decision: PermissionBroker.Decision,
+        for request: PermissionBroker.Request? = nil
+    ) {
         // No decision = an empty body, which the hosts read as "ask the
         // user yourself".
-        let response = Self.hookOutput(for: decision).map { LocalHTTP.Response(json: $0) }
+        let response = request.flatMap { Self.hookOutput(for: decision, request: $0) }
+            .map { LocalHTTP.Response(json: $0) }
             ?? LocalHTTP.Response(status: 200, contentType: "application/json")
         LocalHTTP.send(response, on: connection)
     }
 
-    /// The PermissionRequest hook output both hosts understand.
-    static func hookOutput(for decision: PermissionBroker.Decision) -> [String: Any]? {
+    /// The PermissionRequest hook output both hosts understand. Questions
+    /// and plans (Claude Code only) are answered with "allow" plus an
+    /// updatedInput carrying the answer — a bare "allow" is ignored for
+    /// them and Claude Code shows its own dialog.
+    static func hookOutput(
+        for decision: PermissionBroker.Decision, request: PermissionBroker.Request
+    ) -> [String: Any]? {
         let verdict: [String: Any]
-        switch decision {
-        case .release:
+        switch (decision, request.kind) {
+        case (.release, _):
             return nil
-        case .allow:
+        case (.answer(let answers), .questions(let form)):
+            verdict = ["behavior": "allow", "updatedInput": form.updatedInput(answers: answers)]
+        case (.answer, _), (.allow, .questions):
+            // resolve() refuses these; never send something that would
+            // look like an answer without being one.
+            return nil
+        case (.allow, .plan(let plan)):
+            verdict = ["behavior": "allow", "updatedInput": plan.inputObject]
+        case (.allow, .tool):
             verdict = ["behavior": "allow"]
-        case .deny(let reason):
+        case (.deny(let reason), .plan):
+            verdict = [
+                "behavior": "deny",
+                "message": reason.map { "The user did not approve the plan: \($0)" }
+                    ?? "The user did not approve the plan. Stay in plan mode and ask what to change.",
+            ]
+        case (.deny(let reason), .questions):
+            verdict = [
+                "behavior": "deny",
+                "message": reason.map { "The user declined to answer: \($0)" }
+                    ?? "The user declined to answer these questions. Ask how to proceed instead.",
+            ]
+        case (.deny(let reason), .tool):
             verdict = [
                 "behavior": "deny",
                 "message": reason.map { "Denied by the user: \($0)" }

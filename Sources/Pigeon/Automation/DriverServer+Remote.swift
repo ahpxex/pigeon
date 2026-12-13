@@ -7,8 +7,11 @@ import Foundation
 ///                            attention, exchanges, agentProcessGroup}},
 ///                            cursor}
 ///   POST /remote/enable  <- {"enabled": bool}   same as the Settings toggle
-///   POST /remote/resolve <- {"id": "...", "decision": "allow"|"deny"|"release"}
-///                            answer a held approval as the banner would
+///   POST /remote/resolve <- {"id": "...", "decision": "allow"|"deny"|"release"|"answer",
+///                            "reason"?: "...", "answers"?: {"<question text>": "<answer>"}}
+///                            answer a held approval as the banner would (400 with
+///                            the reason when the decision doesn't fit the request:
+///                            allow on a question, answer on a tool, missing answers)
 extension DriverServer {
     @MainActor
     func handleRemoteRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
@@ -40,7 +43,8 @@ extension DriverServer {
                 "cli": remote.cliPath,
                 "lastError": remote.lastError as Any,
                 "pending": PermissionBroker.shared.pending.map {
-                    ["id": $0.id, "surface": $0.surfaceID, "tool": $0.tool, "input": $0.input]
+                    ["id": $0.id, "surface": $0.surfaceID, "tool": $0.tool, "input": $0.input,
+                     "kind": $0.kind.name]
                 },
                 "sessions": sessions,
                 "cursor": AgentSessions.shared.lastSeq,
@@ -66,7 +70,15 @@ extension DriverServer {
             case "allow": decision = .allow
             case "deny": decision = .deny(reason: json["reason"] as? String)
             case "release": decision = .release
-            default: return LocalHTTP.Response(status: 400, error: "decision: allow|deny|release")
+            case "answer":
+                guard let answers = json["answers"] as? [String: String] else {
+                    return LocalHTTP.Response(status: 400, error: "answer needs {answers: {question: text}}")
+                }
+                decision = .answer(answers)
+            default: return LocalHTTP.Response(status: 400, error: "decision: allow|deny|release|answer")
+            }
+            if let problem = PermissionBroker.shared.request(id: id)?.problem(with: decision) {
+                return LocalHTTP.Response(status: 400, error: problem)
             }
             let resolved = PermissionBroker.shared.resolve(id: id, decision: decision, by: .pigeon)
             return resolved
