@@ -104,9 +104,13 @@ patches/                     # 对 vendor/ghostty 的本地补丁（setup.sh 按
 └── ghostty-snapshot-page-capacity.patch # 快照记下页的行容量（record tag 11），恢复出的副本与终端同时裁剪 scrollback
 Packages/
 ├── PigeonLink/              # 手机链路协议（Noise、消息、编解码、传输），Mac app 与 iPhone app 共用；`swift test` 有单测
-└── PigeonKit/               # 依赖 libghostty-vt 的部分：PigeonReplica（手机端的终端副本）+ 测试替身
+└── PigeonKit/               # 依赖 libghostty-vt 的部分
+    ├── PigeonReplica                 # 手机端的终端副本（ReplicaTerminal）+ 屏幕模型（ReplicaScreen）
+    ├── PigeonPhone                   # 手机侧的链路：MacConnection（连接/流/续传）、MacFinder（发现）、PairedMac
     ├── CheckSupport / mirror-check   # mirror-e2e 的副本：跟随 driver /mirror，与新快照逐格比对
-    └── link-check                    # mobile-e2e 的替身手机：真 TCP + 真 Noise 通道
+    └── link-check                    # mobile-e2e 的替身手机：跑的就是 PigeonPhone，真 TCP + 真 Noise
+ios/                         # iPhone app（独立 xcodegen 工程 ios/project.yml；工程与 ios/build 都 gitignore）
+└── Sources/{App,Views,Terminal}/ # AppModel/MacSession/MacStore/Automation；配对与列表；TerminalView/Canvas/键盘栏
 scripts/toolchain.env        # GHOSTTY_TAG / ZIG_VERSION / zig 校验和的唯一出处
 tests/unit/                  # scripts/unit-tests 的单测（只编 Foundation 源文件，临时 home）
 vendor/                      # 全部 gitignore，由 scripts/setup.sh 重建
@@ -241,8 +245,12 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
 - **每台手机的连接**（`MobileLink`）：每个 attach 的 tab 一条流；流控是每流 1 MiB 在途窗口（发出未 ack），超了就停止从订阅取帧，由 broadcast 把它退回快照——不在这里堆帧；输出按 128 KiB 切块。断线后流保留 120 s，重连带 `Hello.resume` 从最后应用的帧继续，不重下 scrollback；resync 复用序号（不留空洞）。锁：状态在 `lock` 下，绝不持锁调内核或 await；内核线程来的 wake 只拿 `wakeLock`（读个指针），所以忙碌的 `lock` 永远卡不住终端。tab 列表由变化信号推送（`TabManager.registryChanged`、`AgentSessions.changes`、tab/group/manager 的 objectWillChange、surface 的 title/pwd、AppSettings），0.15 s 合并，不轮询。
 - **手机输入**（`Ghostty/RemoteInput.swift`）：按键用 macOS 虚拟键码走 `ghostty_surface_key`，内核按终端当前模式编码（Kitty 键盘协议、应用光标键…）与真键盘完全一样；打字走输入法提交文字的路径（`\n`→Enter、`\t`→Tab，其余控制字符丢掉）；粘贴走粘贴路径，先把 CR/CRLF 归一成 `\n`，再**拒绝** C0（`\n`/`\t` 除外）、DEL、C1 并回 `.error`（`\e[201~` 能提前结束 bracketed paste）。**⌘ 一律拒绝**（Mac 上 ⌘ 组合是 app 快捷键，⌘W 会关 tab）。Alt=Meta：用 `ghostty_surface_key_translation_mods` 报告为 Alt 的那侧 Option 发；两侧都不是 Alt（`macos-option-as-alt` 关）就退回"先发 Esc 再发键"。已知限制：Kitty 键盘协议下这个退回发的是 Esc + 键而不是带 alt 修饰的编码。
 - ⚠️ project.yml **不声明 `NSBonjourServices`**：Pigeon 是终端里所有程序的"责任进程"，声明了会限制它们的 Bonjour 浏览；`NSLocalNetworkUsageDescription` 已有。
-- 构建：`PigeonLink` 是独立 SwiftPM 包，Mac app 只依赖它，**不需要为 iOS 构建任何东西**（没有 `vendor/ghostty-vt-out` 也能编 app）；`PigeonKit`（依赖 ghostty-vt xcframework）只给手机 app 和测试替身用。
-- 测试：`bun scripts/mirror-e2e.ts`（driver `/mirror/*` 直接订阅，无网络无加密，只测内核流和快照格式）、`bun scripts/mobile-e2e.ts`（替身手机 `link-check` 走真 TCP + 真 Noise；driver `/mobile/{state,enable,pair,pair/end,unpair}`，会临时打开 iPhone 开关、结束时恢复并取消替身的配对），都需要 dev 实例和 `vendor/ghostty-vt-out`；`swift test --package-path Packages/PigeonLink`。⚠️ SwiftPM 不跟踪 binaryTarget 库的变化：重建 vt 之后 `swift build` 仍说 up to date、继续用链接着旧内核的工具——两个 e2e 都经 `scripts/pigeonkit-build.ts` 构建，它先删掉比库旧的产物（已踩过：针对内核修复写的用例在没修的内核上也"通过"）。iPhone app 的 Xcode 构建同理要防。
+- **屏幕模型**（`PigeonReplica/ReplicaScreen`）：用 libghostty-vt 的 render state 把副本变成 `ScreenFrame`（每格文字/宽度/颜色/属性、光标、scrollbar），按 dirty 跟踪只重建变了的行。手机的视口是本地的（Mac 的视口不动）；手机能显示的行比 Mac 多时用 overscan 取视口上方的行（`overscanAbove`、`frame.rowsAbove`，`cursor.y` 按含 overscan 的行计，`plainText` 只含视口）。同步输出（mode 2026）期间保持开始时那一帧，最多 1 s（`holdLimit`），绝不改副本自己的 mode。
+- **发现**（`PigeonPhone/MacFinder`）：Bonjour 的 TXT `id` 谁都能声称，所以收集全部匹配（0.3 s 收拢）+ 配对码里的地址提示逐个试；握手由 Noise IK 认 Mac 的公钥，冒名者握不过；只有 `.refused`（版本/内核不一致）才停止搜索，不应答的冒名者靠握手期限（关掉传输）跳过——mobile-e2e 用 `dns-sd -R` 注册一个永不应答的冒名服务来验证。
+- **iPhone app**（`ios/`，SwiftUI + UIKit 终端视图）：配对（扫码或粘贴链接）后 Mac 记录存 Application Support 的 macs.json，手机私钥按 Mac 存 Keychain（ThisDeviceOnly）；前台连接、指数退避重连，进后台断开（流保留，回前台续传）。终端视图：按 Mac 网格宽度适配字号（捏合放大后平移），虚拟化的 scrollback 滚动，CADisplayLink 取帧，只重画变化的行；键盘 = 系统键盘 + 键盘栏（esc/tab/ctrl·alt 锁存/方向键/常用符号/粘贴/收起）+ 硬件键盘（⌘ 留给 iOS）。⚠️ **从 app 外打开的 `pigeon://pair` 链接只询问不配对**：任何 app/网页都能打开这种链接，直接配对就会让手机连上陌生人的"Mac"并把打的字发给它；确认页显示 Mac 名字与密钥指纹（`PairingCode.fingerprint`，macID 前 80 位，Mac 在二维码下方显示同一串），用户确认才配对，关掉 sheet = 拒绝。在配对页里扫码/粘贴是用户自己的动作，直接配对。
+- **iPhone app 的自动化**（`ios/Sources/App/Automation.swift`，只在 Debug 且以 `-PigeonAutomation YES` 启动时生效）：脚本把命令 JSON 写进 app 数据容器的 `Documents/automation/inbox/`，再 `simctl spawn <dev> notifyutil -p dev.ahpx.pigeon.mobile.automation`；app 按文件名顺序执行，状态与画出的屏幕写到 `Documents/automation/state.json`。命令：pair/open-link/confirm-pairing/cancel-pairing/open/home/type/key/paste/tap/bar/scroll/forget/state。键盘栏按钮按 id 用 `sendActions` 点真实按钮。⚠️ 别改成 URL scheme：iOS 对每次 `simctl openurl` 都弹"Open in Pigeon?"，命令行答不了（试过）。
+- 构建：`PigeonLink` 是独立 SwiftPM 包，Mac app 只依赖它，**不需要为 iOS 构建任何东西**（没有 `vendor/ghostty-vt-out` 也能编 app，2026-12-13 挪开 vt-out 全新构建验证过）；`PigeonKit`（依赖 ghostty-vt xcframework）只给手机 app 和测试替身用。iPhone app：`xcodegen generate --spec ios/project.yml` → `xcodebuild -project ios/PigeonMobile.xcodeproj -scheme PigeonMobile -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build build`（真机：`-destination generic/platform=iOS`，签名需要用户的开发者账号）。`ARCHS: arm64`：vt 内核只有 arm64 切片（模拟器也是），不钉的话 "Any iOS Simulator" 会去链 x86_64 而失败。
+- 测试：`bun scripts/mirror-e2e.ts`（driver `/mirror/*` 直接订阅，无网络无加密，只测内核流和快照格式）、`bun scripts/mobile-e2e.ts`（替身手机 `link-check` 走真 TCP + 真 Noise；driver `/mobile/{state,enable,pair,pair/end,unpair}`，会临时打开 iPhone 开关、结束时恢复并取消替身的配对），`bun scripts/ios-e2e.ts`（真 app 在模拟器里对 dev 实例：链接确认/取消/配对、tab 列表、画面 = Mac 视口、tput 网格、点按聚焦与键盘不挡终端、键盘栏 ctrl 锁存、打字/粘贴/ctrl-C、scrollback 行与 Mac 一致、跟随输出、进后台再回来、Mac 开关关了又开、冷启动重连；每次重新 xcodegen、重装 app，结束时两边取消配对并恢复开关），都需要 dev 实例和 `vendor/ghostty-vt-out`；`swift test --package-path Packages/PigeonLink`。⚠️ SwiftPM 不跟踪 binaryTarget 库的变化：重建 vt 之后 `swift build` 仍说 up to date、继续用链接着旧内核的工具——两个 e2e 都经 `scripts/pigeonkit-build.ts` 构建，它先删掉比库旧的产物（已踩过：针对内核修复写的用例在没修的内核上也"通过"）。iPhone app 的 Xcode 构建同理：ios-e2e 删掉链接时间早于模拟器切片库的 app（看 `Pigeon`/`Pigeon.debug.dylib` 的时间，bundle 目录自己的时间不会变）。
 
 ## 自动化测试（驱动服务）
 
@@ -285,6 +293,7 @@ bun scripts/approval-ui-e2e.ts      # 审批横幅的卡片按人的方式操作
 bun scripts/shortcuts-e2e.ts        # 终端聚焦时各快捷键归谁（/input/shortcut）：⌘F/⌘G/⌘B 走菜单，⌘K/⌘J/⌘L 由视图打开，⌘T 走内核绑定
 bun scripts/mirror-e2e.ts           # 镜像保真：副本（libghostty-vt）= 新快照，含宽字符/超链接/scrollback 上限裁剪/备用屏/reflow/中途加入/配置重载
 bun scripts/mobile-e2e.ts           # iPhone 链路：替身手机 link-check 走真 TCP + Noise，配对/tab 列表/输入/流控/续传/取消配对
+bun scripts/ios-e2e.ts              # iPhone app 本体在模拟器里（构建、装、配对、镜像、键盘、滚动、前后台）；--no-build 复用 ios/build
 /usr/bin/swift test --package-path Packages/PigeonLink   # 链路协议单测（Noise 向量、编解码、损坏输入）
 scripts/eval                # agent eval（见 Agent 节与 evals/README.md）
 ```
@@ -325,7 +334,7 @@ Git 面板路由（`DriverServer+Git.swift`）：面板的行和按钮 driver �
 
 **多窗口**（已实现）：`WindowGroup(id:"main")`，每窗口一个 `TabManager` 实例（`TerminalWorkspace` 的 @StateObject），静态弱引用 registry（`TabManager.all` / `forKeyWindow` / `manager(owning:)`）。ghostty action 通知广播给所有 manager，各自按"surface 归属"过滤（menu 的 nil-object 请求由 key window 的 manager 接）；`forKeyWindow` 在 app 未激活时（driver 的 curl 请求）回退 `NSApp.orderedWindows` 前后顺序。新窗口：⌘N 菜单直接 openWindow；ghostty NEW_WINDOW action → `.pigeonNewWindow` 通知（带 UUID）→ 每窗口一个 NewWindowBridge，静态 claim 集合保证只开一个。`WindowBridge` 的 attach 必须走 NSView 子类的 `viewDidMoveToWindow`（makeNSView 里 async 抓 window 对新开窗口不可靠，会漏装 delegate）。`WindowBridge` 持有 manager 但**不观察**它（coordinator 自己跟 `$selectedTabID`），只在窗口变化时重新订阅（观察 manager 会让任何 tab 的任何变化都重建订阅）；delegate 代理仍在每次 update 时复查。侧边栏状态 `WorkspaceState` 每窗口一份，持久化键共享（后写胜出）。
 
-路线图（用户随时会调整）：手机端（`mobile` 分支：Mac 侧服务已完成；下一步 iPhone app → Cloudflare Durable Object 中继 → 打洞直连）→ Agent 打磨 → splits。
+路线图（用户随时会调整）：手机端（`mobile` 分支：Mac 侧服务与 iPhone app（局域网）已完成；下一步 中文输入法（UITextInput marked text）→ Cloudflare Durable Object 中继 → 打洞直连 → 手机上的审批卡片；真机要用户的开发者签名）→ Agent 打磨 → splits。
 
 ## 约定
 
