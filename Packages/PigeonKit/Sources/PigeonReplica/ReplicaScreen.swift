@@ -61,13 +61,15 @@ public struct ScreenFrame: Equatable, Sendable {
 
     public var cols: Int
     /// The captured rows, top to bottom: `rowsAbove` rows of scrollback
-    /// above the viewport (overscan), then the viewport's rows.
+    /// above the viewport (overscan), the viewport's rows, then
+    /// `rowsBelow` rows below it (only when the viewport is scrolled up).
     public var rows: [[Cell]]
     /// Per row: whether it soft-wraps into the next one (the line went on
     /// past the right edge). Rows joined by these are the lines programs
     /// printed, which is what reflowing rewraps.
     public var wraps: [Bool]
     public var rowsAbove: Int
+    public var rowsBelow: Int = 0
     /// The alternate screen is showing (vim, htop, less): drawn for the
     /// grid's exact size, not reflowed.
     public var alternateScreen: Bool
@@ -87,7 +89,7 @@ public struct ScreenFrame: Equatable, Sendable {
     /// The viewport's characters, one line per row, trailing blanks
     /// trimmed (what `pigeonctl text --viewport` shows for the Mac).
     public var plainText: String {
-        rows.dropFirst(rowsAbove).map { row in
+        rows.dropFirst(rowsAbove).dropLast(rowsBelow).map { row in
             var line = ""
             for cell in row where cell.width != 0 { line += cell.text.isEmpty ? " " : cell.text }
             while line.last == " " { line.removeLast() }
@@ -120,12 +122,16 @@ public final class ReplicaScreen {
     private var rowCells: GhosttyRenderStateRowCells?
     private weak var source: ReplicaTerminal?
     private var holdStarted: Date?
-    private var appliedOverscan = 0
+    private var appliedOverscan = (above: 0, below: 0)
 
     /// Rows of scrollback to capture above the viewport (when the phone
-    /// shows more rows than the Mac's grid has). Takes effect on the next
-    /// update.
+    /// shows more rows than the Mac's grid has, or rewraps lines that
+    /// start above it). Takes effect on the next update.
     public var overscanAbove = 0
+    /// Rows to capture below the viewport, when it is scrolled up (the
+    /// phone's rewrapped view around a place in the scrollback). Takes
+    /// effect on the next update.
+    public var overscanBelow = 0
 
     /// A program is holding the screen: `update` keeps the captured frame
     /// until the hold ends or `holdLimit` passes, so keep calling it.
@@ -166,7 +172,7 @@ public final class ReplicaScreen {
         _ = ghostty_render_state_row_iterator_new(nil, &iterator)
         _ = ghostty_render_state_row_cells_new(nil, &cells)
         renderState = state; rowIterator = iterator; rowCells = cells
-        appliedOverscan = 0
+        appliedOverscan = (0, 0)
         source = replica
         frame.rows = []
         holdStarted = replica.isHolding ? Date() : nil
@@ -185,10 +191,11 @@ public final class ReplicaScreen {
     @discardableResult
     private func capture(_ replica: ReplicaTerminal) -> Bool {
         guard let renderState, let rowIterator, let rowCells else { return false }
-        if overscanAbove != appliedOverscan {
-            var request = GhosttyRenderStateOverscan(above: UInt16(clamping: overscanAbove), below: 0)
+        if overscanAbove != appliedOverscan.above || overscanBelow != appliedOverscan.below {
+            var request = GhosttyRenderStateOverscan(above: UInt16(clamping: overscanAbove),
+                                                     below: UInt16(clamping: overscanBelow))
             _ = ghostty_render_state_set(renderState, GHOSTTY_RENDER_STATE_OPTION_OVERSCAN, &request)
-            appliedOverscan = overscanAbove
+            appliedOverscan = (overscanAbove, overscanBelow)
         }
         guard ghostty_render_state_update(renderState, replica.handle) == GHOSTTY_SUCCESS else { return false }
 
@@ -200,8 +207,10 @@ public final class ReplicaScreen {
         var captured = GhosttyRenderStateOverscan()
         _ = ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_OVERSCAN, &captured)
         let above = Int(captured.above)
+        let below = Int(captured.below)
         let scrollbar = replica.scrollbar
-        let reshaped = Int(cols) != frame.cols || Int(rows) + above != frame.rows.count || above != frame.rowsAbove
+        let reshaped = Int(cols) != frame.cols || Int(rows) + above + below != frame.rows.count
+            || above != frame.rowsAbove || below != frame.rowsBelow
         if dirty == GHOSTTY_RENDER_STATE_DIRTY_FALSE && !reshaped && scrollbar == frame.scrollbar {
             return false
         }
@@ -211,8 +220,9 @@ public final class ReplicaScreen {
         if reshaped {
             next.cols = Int(cols)
             next.rowsAbove = above
-            next.rows = Array(repeating: Array(repeating: .blank, count: Int(cols)), count: Int(rows) + above)
-            next.wraps = Array(repeating: false, count: Int(rows) + above)
+            next.rowsBelow = below
+            next.rows = Array(repeating: Array(repeating: .blank, count: Int(cols)), count: Int(rows) + above + below)
+            next.wraps = Array(repeating: false, count: Int(rows) + above + below)
         }
         next.alternateScreen = replica.isAlternateScreen
 

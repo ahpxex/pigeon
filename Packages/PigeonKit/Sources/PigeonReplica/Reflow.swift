@@ -4,9 +4,9 @@ import Foundation
 /// rows came from.
 public struct ReflowedFrame: Equatable, Sendable {
     /// The rewrapped frame: `cols` is the new width, `wraps` marks rows the
-    /// rewrapping (or the original line) continues past, `rowsAbove` counts
-    /// rows that start in the source's overscan, and the cursor sits on the
-    /// same character it was on.
+    /// rewrapping (or the original line) continues past, `rowsAbove` and
+    /// `rowsBelow` count rows that start in the source's overscan, and the
+    /// cursor sits on the same character it was on.
     public var frame: ScreenFrame
     /// Per row of `frame`: the source row its first cell came from.
     public var sources: [Int]
@@ -122,6 +122,7 @@ extension ScreenFrame {
         frame.rows = rowsOut
         frame.wraps = wrapsOut
         frame.rowsAbove = sources.prefix { $0 < rowsAbove }.count
+        frame.rowsBelow = sources.reversed().prefix { $0 >= rows.count - rowsBelow }.count
         frame.cursor = cursorOut
         return ReflowedFrame(frame: frame, sources: sources)
     }
