@@ -382,6 +382,125 @@ try {
   await pigeon("deny", argv.id);
   await held.output;
 
+  // --- Claude Code questions and plans ---------------------------------------
+  // AskUserQuestion / ExitPlanMode are answered with allow + updatedInput
+  // (a bare allow is ignored by Claude Code). Shapes as captured from
+  // Claude Code 2.1.346; the second question's text carries an escape and
+  // a bidi override.
+  const q0 = "Which color do you prefer?";
+  const q1 = "Which fruits \u001b[31mshould‮ I list?";
+  const questions = [
+    { question: q0, header: "Color", multiSelect: false,
+      options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cool" }] },
+    { question: q1, header: "Fruit", multiSelect: true,
+      options: [{ label: "Apple", description: "Apple" }, { label: "Banana", description: "Banana" },
+                { label: "Cherry", description: "Cherry" }] },
+  ];
+  const ask = () => fire("permission", "claude-code", {
+    hook_event_name: "PermissionRequest", tool_name: "AskUserQuestion", tool_input: { questions },
+  });
+  const pendingOne = () => until("pending request", async () => (await pigeonJSON("approvals")).approvals[0]);
+  held = ask();
+  const asked = await pendingOne();
+  check("a question is listed as one, structured", asked.kind === "question" && asked.questions?.length === 2
+    && asked.questions[1].multi_select === true && asked.questions[0].options[1].label === "Blue",
+    JSON.stringify(asked).slice(0, 400));
+  const askedText = (await pigeon("approvals")).out;
+  check("question is rendered as text, not JSON", askedText.includes("1. [Color] Which color do you prefer?")
+    && askedText.includes("1) Red — warm") && askedText.includes("e.g. 1,3") && !askedText.includes('"options"'),
+    askedText);
+  check("question text: escapes made visible", !askedText.includes("\u001b")
+    && askedText.includes("\\u{001B}[31m") && askedText.includes("\\u{202E}"), askedText);
+  check("events say how to answer", (await pigeon("events", "--since", "0")).out
+    .includes(`pigeon answer ${asked.id}`));
+  check("sessions say it waits for an answer", (await pigeon("sessions")).out
+    .includes(`waiting for an answer to ${asked.id}`));
+  const bareApprove = await pigeon("approve", asked.id);
+  check("approve is refused for a question", bareApprove.code !== 0
+    && (bareApprove.out + bareApprove.err).includes("pigeon answer"), bareApprove.out + bareApprove.err);
+  const bareDriver = await driver("POST", "/remote/resolve", { id: asked.id, decision: "allow" });
+  check("…and over the banner path", typeof bareDriver.error === "string", JSON.stringify(bareDriver));
+  const wrongCount = await pigeon("answer", asked.id, "1");
+  check("answer needs one argument per question", wrongCount.code !== 0
+    && (wrongCount.out + wrongCount.err).includes("2 answers"), wrongCount.out + wrongCount.err);
+  const outOfRange = await pigeon("answer", asked.id, "3", "1");
+  check("option numbers are checked", outOfRange.code !== 0, outOfRange.out);
+  check("refused answers leave it pending", (await pigeonJSON("approvals")).approvals.length === 1);
+  const answered = await pigeon("answer", asked.id, "2", "1,3");
+  check("answer by option numbers", answered.code === 0 && answered.out.includes("→ Blue"), answered.out + answered.err);
+  let decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("hook allows with the answers, keyed by the exact question text",
+    decision?.behavior === "allow"
+      && Bun.deepEquals(decision?.updatedInput?.answers, { [q0]: "Blue", [q1]: "Apple, Cherry" }),
+    JSON.stringify(decision));
+  check("the questions are echoed back unchanged", Bun.deepEquals(decision?.updatedInput?.questions, questions));
+
+  // Banner path: own words, all questions required.
+  held = ask();
+  const again = await pendingOne();
+  const partial = await driver("POST", "/remote/resolve", { id: again.id, decision: "answer", answers: { [q0]: "Red" } });
+  check("an answer must cover every question", typeof partial.error === "string", JSON.stringify(partial));
+  await driver("POST", "/remote/resolve", {
+    id: again.id, decision: "answer", answers: { [q0]: "Green", [q1]: "Apple, Kiwi" },
+  });
+  decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("own-words answers pass through", Bun.deepEquals(decision?.updatedInput?.answers, { [q0]: "Green", [q1]: "Apple, Kiwi" }),
+    JSON.stringify(decision));
+
+  held = ask();
+  const declined = await pendingOne();
+  await pigeon("deny", declined.id);
+  decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("deny on a question says the user declined", decision?.behavior === "deny"
+    && decision?.message?.includes("declined to answer"), JSON.stringify(decision));
+
+  // A question Pigeon can't read stays generic — every field shown — and
+  // can't be "allowed" (Claude Code would ignore it).
+  held = fire("permission", "claude-code", {
+    tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Q?", kind: "slider", extra: { x: 1 } }] },
+  });
+  const unknown = await pendingOne();
+  check("unreadable question falls back to the full input", unknown.kind === "tool"
+    && unknown.input.includes("slider") && unknown.input.includes("extra"), JSON.stringify(unknown));
+  check("…and approve is refused", (await pigeon("approve", unknown.id)).code !== 0);
+  await driver("POST", "/remote/resolve", { id: unknown.id, decision: "release" });
+  check("…release hands it back", (await held.output) === "");
+
+  // Only Claude Code's own tools get this treatment.
+  held = fire("permission", "codex", { tool_name: "AskUserQuestion", tool_input: { questions } });
+  const codexAsk = await pendingOne();
+  check("another agent's AskUserQuestion is a plain approval", codexAsk.kind === "tool", JSON.stringify(codexAsk));
+  await pigeon("deny", codexAsk.id);
+  await held.output;
+
+  // ExitPlanMode: approve echoes the input (plan injected by Claude Code).
+  const planInput = { plan: "# Plan: hello\n\n1. Create `hello.txt`\n2. Print it", planFilePath: "/tmp/e2e-plan.md" };
+  const plan = () => fire("permission", "claude-code", { tool_name: "ExitPlanMode", tool_input: planInput });
+  held = plan();
+  const planned = await pendingOne();
+  check("a plan is listed as one", planned.kind === "plan" && planned.plan?.includes("Create `hello.txt`")
+    && planned.plan_file === "/tmp/e2e-plan.md", JSON.stringify(planned));
+  const planText = (await pigeon("approvals")).out;
+  check("plan text is shown in full", planText.includes("wants to leave plan mode")
+    && planText.includes("│ # Plan: hello") && planText.includes("│ 2. Print it"), planText);
+  check("approve the plan", (await pigeon("approve", planned.id)).code === 0);
+  decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("plan approval echoes the input", decision?.behavior === "allow"
+    && Bun.deepEquals(decision?.updatedInput, planInput), JSON.stringify(decision));
+  held = plan();
+  const sentBack = await pendingOne();
+  await pigeon("deny", sentBack.id, "add", "a", "test");
+  decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("deny on a plan carries what to change", decision?.behavior === "deny"
+    && decision?.message?.includes("did not approve the plan: add a test"), JSON.stringify(decision));
+  // No plan file written: Claude Code sends an empty input.
+  held = fire("permission", "claude-code", { tool_name: "ExitPlanMode", tool_input: {} });
+  const emptyPlan = await pendingOne();
+  await driver("POST", "/remote/resolve", { id: emptyPlan.id, decision: "allow" });
+  decision = JSON.parse(await held.output).hookSpecificOutput?.decision;
+  check("empty plan approval echoes {}", emptyPlan.kind === "plan" && decision?.behavior === "allow"
+    && Bun.deepEquals(decision?.updatedInput, {}), JSON.stringify(decision));
+
   // Banner path (driver resolves as the in-tab buttons do).
   held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "make" } });
   const fourth = await until("fourth approval", async () => (await pigeonJSON("approvals")).approvals[0]);
