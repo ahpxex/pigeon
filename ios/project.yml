@@ -1,0 +1,72 @@
+# The iPhone app: a remote for the Mac's terminals (it mirrors them and
+# types into them; it runs no terminal of its own). A project of its own,
+# not a target in ../project.yml: Xcode resolves every package of a
+# project for any scheme, and PigeonKit needs vendor/ghostty-vt-out (an
+# iOS-SDK build of libghostty-vt) that the Mac app must not depend on.
+#
+#   xcodegen generate --spec ios/project.yml
+#   xcodebuild -project ios/PigeonMobile.xcodeproj -scheme PigeonMobile \
+#     -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+#     -derivedDataPath ios/build build
+name: PigeonMobile
+options:
+  bundleIdPrefix: dev.ahpx
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+packages:
+  PigeonLink:
+    path: ../Packages/PigeonLink
+  PigeonKit:
+    path: ../Packages/PigeonKit
+
+targets:
+  PigeonMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: PigeonLink
+      - package: PigeonKit
+        product: PigeonPhone
+      - package: PigeonKit
+        product: PigeonReplica
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Pigeon
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Finding the Mac: Bonjour (_pigeon._tcp with the Mac's id) on the
+        # local network. iOS won't browse a type not listed here.
+        NSBonjourServices:
+          - _pigeon._tcp
+        NSLocalNetworkUsageDescription: Pigeon connects to your Mac on the local network to show and control its terminals.
+        NSCameraUsageDescription: Pigeon scans the pairing code your Mac shows.
+        # Pairing links (pigeon://pair?...) from the Mac's code, scanned by
+        # the Camera app or pasted.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.ahpx.pigeon.mobile.pair
+            CFBundleURLSchemes:
+              - pigeon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ahpx.pigeon.mobile
+        PRODUCT_NAME: Pigeon
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        CODE_SIGN_STYLE: Automatic

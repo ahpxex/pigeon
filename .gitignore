@@ -17,3 +17,7 @@ dist/
 # SwiftPM (Packages/*)
 .build/
 .swiftpm/
+
+# iPhone app (ios/project.yml generates it)
+ios/PigeonMobile.xcodeproj/
+ios/build/
