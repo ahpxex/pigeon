@@ -6,7 +6,7 @@ import Foundation
 ///
 ///   GET  /mobile/state     -> {enabled, port, error, macName, ghostty,
 ///                              devices: [{id, name, connected}],
-///                              pairing: {url, paired}?}
+///                              pairing: {url, paired, fingerprint}?}
 ///   POST /mobile/enable    <- {enabled}  (same as the Settings toggle)
 ///   POST /mobile/pair      -> {url}      show a new pairing code
 ///   POST /mobile/pair/end                close the code
@@ -63,6 +63,7 @@ extension DriverServer {
         ]
         if let pairing = service.pairing {
             state["pairing"] = ["url": pairing.code.url.absoluteString,
+                                "fingerprint": pairing.code.fingerprint,
                                 "paired": pairing.paired?.name ?? NSNull()]
         }
         return state
