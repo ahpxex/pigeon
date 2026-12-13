@@ -29,6 +29,16 @@ struct PlanCard: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
+            if let allowedPrompts = plan.allowedPrompts {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Also requests these prompts (deprecated; Claude Code says it ignores them):")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(VisibleText.visible(allowedPrompts))
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+            }
             if let path = plan.filePath {
                 Text(VisibleText.oneLine(path))
                     .font(.system(size: 10, design: .monospaced))
@@ -112,14 +122,36 @@ struct MarkdownDocument: View {
         }
     }
 
-    /// Emphasis, `code` and links; the text as written when it isn't
-    /// valid inline Markdown.
+    /// Emphasis and `code`; the text as written when it isn't valid
+    /// inline Markdown. This is something to approve, so nothing may hide
+    /// behind a label: links and images aren't clickable and show their
+    /// target after the text (an image would otherwise show only its alt
+    /// text). Inline HTML stays literal text in this parser.
     private func inline(_ text: String) -> Text {
-        if let attributed = try? AttributedString(
+        guard var attributed = try? AttributedString(
             markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return Text(attributed)
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else { return Text(text) }
+        let links = attributed.runs[\.link].compactMap { url, range in
+            url.map { (range, $0.absoluteString) }
         }
-        return Text(text)
+        for (range, target) in links.reversed() {
+            attributed[range].link = nil
+            attributed.insert(Self.target(target), at: range.upperBound)
+        }
+        let images = attributed.runs[\.imageURL].compactMap { url, range in
+            url.map { (range, "image: " + $0.absoluteString) }
+        }
+        for (range, target) in images.reversed() {
+            attributed[range].imageURL = nil
+            attributed.insert(Self.target(target), at: range.upperBound)
+        }
+        return Text(attributed)
+    }
+
+    private static func target(_ url: String) -> AttributedString {
+        var shown = AttributedString(" (\(VisibleText.oneLine(url)))")
+        shown.foregroundColor = .secondary
+        return shown
     }
 }

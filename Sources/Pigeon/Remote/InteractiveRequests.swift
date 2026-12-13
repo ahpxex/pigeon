@@ -61,8 +61,9 @@ struct QuestionForm: Equatable, Sendable {
     /// Top-level string fields besides the questions (e.g. a heading).
     let notes: [String]
     /// The tool input exactly as received. updatedInput replaces the whole
-    /// input, and Claude Code rejects an answer whose questions changed, so
-    /// it is echoed back untouched with the answers added.
+    /// input, so it is echoed back untouched with the answers added
+    /// (Claude Code's binary also carries messages about refusing changed
+    /// questions — inferred from its strings, not tried).
     let toolInput: Data
 
     // MARK: Parsing
@@ -379,6 +380,10 @@ struct QuestionForm: Equatable, Sendable {
 struct PlanReview: Equatable, Sendable {
     let markdown: String?
     let filePath: String?
+    /// `allowedPrompts` as given (pretty JSON), when non-empty. Claude Code
+    /// documents it as deprecated and ignored, but it is part of what gets
+    /// echoed back on approval, so it is shown rather than skipped.
+    let allowedPrompts: String?
     /// Echoed back as updatedInput to approve.
     let toolInput: Data
 
@@ -388,6 +393,7 @@ struct PlanReview: Equatable, Sendable {
         else { return nil }
         var markdown: String?
         var filePath: String?
+        var allowedPrompts: String?
         for (key, value) in toolInput {
             switch key {
             case "plan":
@@ -397,14 +403,20 @@ struct PlanReview: Equatable, Sendable {
                 guard let string = value as? String else { return nil }
                 filePath = string
             case "allowedPrompts":
-                // Deprecated; Claude Code accepts and ignores it.
-                continue
+                if value is NSNull { continue }
+                if let list = value as? [Any], list.isEmpty { continue }
+                guard JSONSerialization.isValidJSONObject([value]),
+                      let pretty = try? JSONSerialization.data(
+                          withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]),
+                      let text = String(data: pretty, encoding: .utf8)
+                else { return nil }
+                allowedPrompts = text
             default:
                 return nil
             }
         }
         if markdown?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { markdown = nil }
-        return PlanReview(markdown: markdown, filePath: filePath, toolInput: data)
+        return PlanReview(markdown: markdown, filePath: filePath, allowedPrompts: allowedPrompts, toolInput: data)
     }
 
     var inputObject: [String: Any] {
@@ -425,6 +437,10 @@ struct PlanReview: Equatable, Sendable {
     var text: String {
         var out = markdown.map(VisibleText.visible) ?? "(Claude Code sent no plan text.)"
         if let filePath { out += "\n\n(plan file: \(VisibleText.oneLine(filePath)))" }
+        if let allowedPrompts {
+            out += "\n\nallowedPrompts (deprecated; Claude Code says it ignores them):\n"
+                + VisibleText.visible(allowedPrompts)
+        }
         return out
     }
 }
