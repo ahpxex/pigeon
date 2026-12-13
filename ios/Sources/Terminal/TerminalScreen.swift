@@ -8,7 +8,11 @@ struct TerminalScreen: View {
     let tabID: String
     @EnvironmentObject private var model: AppModel
     @StateObject private var chat: AgentChatModel
-    @AppStorage(TerminalLayout.defaultsKey) private var layout = TerminalLayout.fit.rawValue
+    @AppStorage(TerminalLayout.defaultsKey(agent: false)) private var shellLayout = TerminalLayout.fit.rawValue
+    @AppStorage(TerminalLayout.defaultsKey(agent: true)) private var agentLayout = TerminalLayout.grid.rawValue
+
+    /// The layout picked for this kind of tab (TerminalLayout).
+    private var layout: Binding<String> { isAgentTab ? $agentLayout : $shellLayout }
 
     init(session: MacSession, tabID: String) {
         self.session = session
@@ -59,7 +63,7 @@ struct TerminalScreen: View {
                         }
                         Divider()
                         if chat.shownMode(agentTab: isAgentTab) == .terminal {
-                            Picker("Layout", selection: $layout) {
+                            Picker("Layout", selection: layout) {
                                 Label("Fit to Phone", systemImage: "text.alignleft")
                                     .tag(TerminalLayout.fit.rawValue)
                                 Label("Mac Layout", systemImage: "squareshape.split.3x3")
@@ -110,7 +114,9 @@ extension TerminalScreen {
             AgentChatView(chat: chat) { chat.mode = .terminal }
         case .terminal:
             TerminalRepresentable(session: session, tabID: tabID,
-                                  layout: TerminalLayout(rawValue: layout) ?? .fit)
+                                  layout: TerminalLayout(rawValue: layout.wrappedValue)
+                                      ?? TerminalLayout.standard(agent: isAgentTab),
+                                  layoutDefaultsKey: TerminalLayout.defaultsKey(agent: isAgentTab))
                 .id(tabID)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .background(Color.black)
@@ -122,16 +128,20 @@ struct TerminalRepresentable: UIViewRepresentable {
     let session: MacSession
     let tabID: String
     let layout: TerminalLayout
+    let layoutDefaultsKey: String
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(session: session, tabID: tabID)
         view.backgroundColor = .black
+        view.preferredLayout = layout
+        view.layoutDefaultsKey = layoutDefaultsKey
         view.attach()
         return view
     }
 
     func updateUIView(_ view: TerminalView, context: Context) {
         view.preferredLayout = layout
+        view.layoutDefaultsKey = layoutDefaultsKey
     }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {

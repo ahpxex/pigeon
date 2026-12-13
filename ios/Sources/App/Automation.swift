@@ -37,7 +37,8 @@ import UIKit
 ///   zoom   {level, x?, y?}        zoom as a pinch at (x, y), fractions of the
 ///                                 visible area (default 0, 1: bottom left)
 ///   pan    {x}                    scroll sideways to content x (points)
-///   scroll {row?}                 put scrollback row `row` at the top, or
+///   scroll {row?, by?}            put scrollback row `row` at the top, move by
+///                                 `by` rows (negative: up), or
 ///                                 back to the live screen without one
 ///   view   {mode}                 a tab's view: "chat" or "terminal"
 ///   agent-send {text}             write a message in the chat and send it
@@ -145,7 +146,13 @@ enum Automation {
         case "bar":
             terminal?.pressBarButton(string("button"))
         case "scroll":
-            if let row = command["row"] as? NSNumber { terminal?.scroll(toTopRow: row.intValue) } else { terminal?.scrollToLive() }
+            if let row = command["row"] as? NSNumber {
+                terminal?.scroll(toTopRow: row.intValue)
+            } else if let rows = command["by"] as? NSNumber {
+                terminal?.scroll(byRows: rows.intValue)
+            } else {
+                terminal?.scrollToLive()
+            }
         case "zoom":
             // As a pinch would: the content under the point (fractions of
             // the visible area, default bottom left, where the prompt is)
@@ -168,8 +175,9 @@ enum Automation {
         case "layout":
             // As the menu's Fit to Phone / Mac Layout would.
             guard let layout = TerminalLayout(rawValue: string("mode")) else { break }
-            UserDefaults.standard.set(layout.rawValue, forKey: TerminalLayout.defaultsKey)
-            terminal?.preferredLayout = layout
+            guard let terminal else { break }
+            UserDefaults.standard.set(layout.rawValue, forKey: terminal.layoutDefaultsKey)
+            terminal.preferredLayout = layout
         case "font":
             // As a pinch in the fit layout would.
             guard let size = command["size"] as? NSNumber else { break }
@@ -224,35 +232,35 @@ enum Automation {
             "offset": frame.scrollbar.offset,
         ]
         if let cursor = frame.cursor { screen["cursor"] = [cursor.x, cursor.y - frame.rowsAbove] }
-        screen["layout"] = view.shownLayout.rawValue
-        if view.shownLayout == .fit, let layout = view.fit.layout {
-            // The rewrapped rows: the lines they hold (the source's lines,
-            // unchanged), the rows on screen, and the cursor among them.
-            let height = view.fit.metrics.height
-            // Every row any part of which is visible.
-            let top = Int(floor(view.contentOffset.y / max(height, 1))) - view.fit.placement.rowsAbove
-            let bottom = Int(ceil((view.contentOffset.y + view.bounds.height) / max(height, 1)))
-                - view.fit.placement.rowsAbove
-            let shown = layout.slice(from: top, to: bottom)
-            var fit: [String: Any] = [
-                "cols": view.fit.cols, "fontSize": Double(view.fit.metrics.size),
-                "lines": layout.frame.logicalLines, "rows": layout.frame.rows.count,
-                "shown": shown.rows.map(Self.rowText), "firstShown": max(0, top),
-                "reachesEnd": layout.reachesEnd, "startsMidLine": layout.startsMidLine,
-                "canvasRight": Double(view.canvas.frame.maxX), "width": Double(view.bounds.width),
-                "contentWidth": Double(view.contentSize.width),
-            ]
-            if let screenTop = layout.screenTop { fit["screenTopShown"] = screenTop - max(0, top) }
-            if let cursor = layout.frame.cursor {
-                let row = layout.frame.rows[cursor.y]
-                fit["cursor"] = [cursor.x, cursor.y - max(0, top)]
-                fit["cursorLine"] = Self.rowText(row)
-            }
-            screen["fit"] = fit
-        }
         state["screen"] = screen
         lastCols = frame.cols
         writeState()
+    }
+
+    /// The fit layout as drawn now (it changes with every scroll, not only
+    /// with frames): the lines its rows hold (the source's lines,
+    /// unchanged), the rows on screen, and the cursor among them.
+    private static func fitReport(_ view: TerminalView) -> [String: Any]? {
+        guard view.shownLayout == .fit, let layout = view.fit.layout else { return nil }
+        let height = max(view.fit.metrics.height, 1)
+        // Every row any part of which is visible.
+        let top = Int(floor(view.contentOffset.y / height)) - view.fit.placement.rowsAbove
+        let bottom = Int(ceil((view.contentOffset.y + view.bounds.height) / height)) - view.fit.placement.rowsAbove
+        let shown = layout.slice(from: top, to: bottom)
+        var fit: [String: Any] = [
+            "cols": view.fit.cols, "fontSize": Double(view.fit.metrics.size),
+            "lines": layout.frame.logicalLines, "rows": layout.frame.rows.count,
+            "shown": shown.rows.map(Self.rowText), "firstShown": max(0, top),
+            "reachesEnd": layout.reachesEnd, "startsMidLine": layout.startsMidLine,
+            "canvasRight": Double(view.canvas.frame.maxX), "width": Double(view.bounds.width),
+            "contentWidth": Double(view.contentSize.width),
+        ]
+        if let screenTop = layout.screenTop { fit["screenTopShown"] = screenTop - max(0, top) }
+        if let cursor = layout.frame.cursor {
+            fit["cursor"] = [cursor.x, cursor.y - max(0, top)]
+            fit["cursorLine"] = Self.rowText(layout.frame.rows[cursor.y])
+        }
+        return fit
     }
 
     private static func rowText(_ row: [ScreenFrame.Cell]) -> String {
@@ -270,6 +278,11 @@ enum Automation {
         default: state["pairing"] = "\(model.pairing)"
         }
         if let terminal, terminal.window != nil {
+            if var screen = state["screen"] as? [String: Any] {
+                screen["layout"] = terminal.shownLayout.rawValue
+                screen["fit"] = fitReport(terminal)
+                state["screen"] = screen
+            }
             let position = terminal.scrollPosition
             let frame = terminal.convert(terminal.bounds, to: nil)
             state["terminal"] = [
@@ -280,7 +293,7 @@ enum Automation {
                 "contentWidth": Double(terminal.zoomState.contentWidth),
                 "visibleX": Double(terminal.zoomState.visible.minX), "visibleWidth": Double(terminal.zoomState.visible.width),
                 "cellWidth": Double(terminal.zoomState.contentWidth) / Double(max(1, lastCols)),
-                "bottom": Double(frame.maxY), "keyboardTop": keyboardTop.map(Double.init) as Any,
+                "bottom": Double(frame.maxY - terminal.contentInset.bottom), "keyboardTop": keyboardTop.map(Double.init) as Any,
             ]
         } else {
             state["terminal"] = nil

@@ -91,7 +91,7 @@ extension TerminalView {
         if let screenTop = layout.screenTop {
             // Room below the end to keep the screen's top row at the top
             // of the view (a short screen, after `clear`).
-            contentHeight = max(contentHeight, CGFloat(fit.placement.rowsAbove + screenTop) * height + bounds.height)
+            contentHeight = max(contentHeight, CGFloat(fit.placement.rowsAbove + screenTop) * height + readableHeight)
         }
         contentSize = CGSize(width: bounds.width, height: contentHeight)
         var y = maxOffsetY

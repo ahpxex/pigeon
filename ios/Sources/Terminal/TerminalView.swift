@@ -12,10 +12,17 @@ enum TerminalLayout: String, CaseIterable {
     /// then pan).
     case grid
 
-    static let defaultsKey = "terminalLayout"
+    /// Remembered apart for shell tabs and coding agents' tabs: an agent
+    /// (Claude Code, Codex) draws its frame, rules and wrapped paragraphs
+    /// on the primary screen for the Mac's width, which rewrapping breaks
+    /// up, and on the phone its tab is a chat first — its terminal is
+    /// shown as the grid unless the user picks otherwise.
+    static func defaultsKey(agent: Bool) -> String { agent ? "agentTerminalLayout" : "terminalLayout" }
+    static func standard(agent: Bool) -> TerminalLayout { agent ? .grid : .fit }
 
-    static var preferred: TerminalLayout {
-        UserDefaults.standard.string(forKey: defaultsKey).flatMap(TerminalLayout.init) ?? .fit
+    static func preferred(agent: Bool) -> TerminalLayout {
+        UserDefaults.standard.string(forKey: defaultsKey(agent: agent)).flatMap(TerminalLayout.init)
+            ?? standard(agent: agent)
     }
 }
 
@@ -27,8 +34,9 @@ enum TerminalLayout: String, CaseIterable {
 ///
 /// - fit (TerminalView+Fit): the primary screen's lines rewrapped to the
 ///   phone's width (PhoneLayout), so shell output reads like it was
-///   printed for the phone.
-/// - grid (TerminalView+Grid): the Mac's grid cell for cell.
+///   printed for the phone. The default for shell tabs.
+/// - grid (TerminalView+Grid): the Mac's grid cell for cell. The default
+///   for a coding agent's terminal (its phone view is the chat).
 ///
 /// The alternate screen (vim, htop, less) is always the grid: programs
 /// lay it out for the Mac's size, and rewrapping would scramble it.
@@ -44,11 +52,13 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
     private let keyboardBar = KeyboardBar()
 
     /// The user's choice; the alternate screen overrides it.
-    var preferredLayout = TerminalLayout.preferred {
+    var preferredLayout = TerminalLayout.fit {
         didSet { if preferredLayout != oldValue { refresh = true } }
     }
     /// What is on screen now.
-    private(set) var shownLayout = TerminalLayout.preferred
+    private(set) var shownLayout = TerminalLayout.fit
+    /// Where the user's choice for this kind of tab is kept.
+    var layoutDefaultsKey = TerminalLayout.defaultsKey(agent: false)
 
     var grid = GridState()
     var fit = FitState()
@@ -113,7 +123,11 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         return Int(ceil(bounds.height / height))
     }
 
-    var maxOffsetY: CGFloat { max(0, contentSize.height - bounds.height) }
+    /// The height content can be read in: the view runs under the home
+    /// indicator (the terminal's background fills it), but the live end
+    /// stops above it.
+    var readableHeight: CGFloat { bounds.height - contentInset.bottom }
+    var maxOffsetY: CGFloat { max(0, contentSize.height + contentInset.bottom - bounds.height) }
     var maxOffsetX: CGFloat { max(0, contentSize.width - bounds.width) }
 
     private func tick() {
@@ -154,6 +168,17 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         Automation.terminalDrew(self, frame: next.frame)
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        // With the keyboard up the view ends above it: nothing to keep
+        // clear of.
+        if contentInset.bottom != safeAreaInsets.bottom {
+            contentInset.bottom = safeAreaInsets.bottom
+            verticalScrollIndicatorInsets.bottom = safeAreaInsets.bottom
+            refresh = true
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         switch shownLayout {
@@ -192,6 +217,14 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIText
         let height = shownLayout == .grid ? grid.metrics.height : fit.metrics.height
         guard height > 0 else { return }
         let y = max(0, min(CGFloat(row) * height, maxOffsetY))
+        setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
+    }
+
+    /// Moves by `rows` rows (negative: up), as a short drag would.
+    func scroll(byRows rows: Int) {
+        let height = shownLayout == .grid ? grid.metrics.height : fit.metrics.height
+        guard height > 0 else { return }
+        let y = max(0, min(contentOffset.y + CGFloat(rows) * height, maxOffsetY))
         setContentOffset(CGPoint(x: contentOffset.x, y: y), animated: false)
     }
 
