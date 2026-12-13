@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// End-to-end test for the Git sheet (⇧⌘G, or ⌘G from the terminal), against a running dev instance
+// End-to-end test for the Git sheet (⌘G), against a running dev instance
 // (`scripts/pigeonctl launch`). Builds a scratch repository, opens the
 // sheet on it through the driver and drives the same model methods the
 // sheet's buttons call: status, line counts, history, diffs, stage,

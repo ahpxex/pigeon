@@ -80,12 +80,13 @@ private struct PigeonCommands: Commands {
             }
             .keyboardShortcut("j", modifiers: .command)
 
-            // cmd+shift+G opens the Git workspace for the selected tab's
-            // repository.
+            // cmd+G opens the Git workspace for the selected tab's
+            // repository. With the terminal focused the surface hands
+            // cmd+G to this item rather than to ghostty's navigate_search.
             Button("Git") {
                 NotificationCenter.default.post(name: .pigeonOpenGit, object: nil)
             }
-            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .keyboardShortcut("g", modifiers: .command)
 
             // cmd+L opens the agent message history for the selected tab.
             Button("Message History") {

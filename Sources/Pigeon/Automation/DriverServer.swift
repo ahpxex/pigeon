@@ -24,6 +24,8 @@ import SwiftUI
 ///                              (goes through the paste path; use /input/key
 ///                              for enter/escape/ctrl-x)
 ///   POST /input/key         <- {"key": "enter"} — named key or "ctrl-x"
+///   POST /input/shortcut    <- {"key": "f", "mods": ["cmd"]} — replays AppKit's key-equivalent
+///                              order (window, then menu) (DriverServer+Keys)
 ///   GET  /text[?id=...][&viewport=1] -> raw text of the tab (default: selected):
 ///                              whole screen incl. scrollback, or just what's visible
 ///   GET  /sidebar           -> {collapsed, width}
@@ -677,6 +679,7 @@ final class DriverServer {
             if let response = handleRemoteRoute(request) { return response }
             if let response = handleLinksRoute(request, manager: manager) { return response }
             if let response = handleGitRoute(request, manager: manager) { return response }
+            if let response = handleKeysRoute(request, manager: manager) { return response }
             return LocalHTTP.Response(status: 404, error: "unknown endpoint \(request.method) \(request.path)")
         }
     }

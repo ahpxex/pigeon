@@ -723,10 +723,19 @@ extension Ghostty {
                   window?.firstResponder === self
             else { return false }
 
-            // cmd+, belongs to the app (Settings…), never to the
-            // terminal — even though ghostty binds it to open_config.
+            // Plain cmd+, cmd+F and cmd+G belong to the app's menu
+            // (Settings…, Find, Git), never to the terminal: ghostty binds
+            // them by default (open_config; start_search and
+            // navigate_search, for a kernel search Pigeon doesn't use),
+            // and AppKit offers key equivalents to this view before the
+            // menu, so a kernel binding here would swallow them — ⌘F did
+            // nothing while the terminal had focus. Handing them to the
+            // menu keeps one owner per shortcut: what the menu shows is
+            // what the key does.
             if event.modifierFlags.contains(.command),
-               event.charactersIgnoringModifiers == "," {
+               event.modifierFlags.intersection([.shift, .control, .option]).isEmpty,
+               let chars = event.charactersIgnoringModifiers?.lowercased(),
+               chars == "," || chars == "f" || chars == "g" {
                 return false
             }
 
@@ -746,10 +755,6 @@ extension Ghostty {
                 if chars == "j" || chars == "J" {
                     NotificationCenter.default.post(
                         name: .pigeonOpenFileBrowser, object: self)
-                    return true
-                }
-                if chars == "g" || chars == "G" {
-                    NotificationCenter.default.post(name: .pigeonOpenGit, object: self)
                     return true
                 }
                 if chars == "l" || chars == "L" {

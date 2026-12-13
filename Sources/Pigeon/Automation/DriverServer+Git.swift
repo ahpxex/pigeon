@@ -1,7 +1,7 @@
 import Foundation
 import SwiftGitX
 
-/// Driver routes for the Git sheet (⇧⌘G, or ⌘G from the terminal). The sheet's rows and buttons
+/// Driver routes for the Git sheet (⌘G). The sheet's rows and buttons
 /// can't be clicked through the driver, so these act on its model
 /// through the same methods the buttons call.
 ///
