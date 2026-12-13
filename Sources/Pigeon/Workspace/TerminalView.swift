@@ -216,6 +216,10 @@ private struct WorkspaceLayout: View {
         .onReceive(NotificationCenter.default.publisher(for: .pigeonCloseGit)) { _ in
             gitURL = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: .pigeonCloseFileBrowser)) { _ in
+            browserURL = nil
+            browserPreviewURL = nil
+        }
         .sheet(isPresented: Binding(
             get: { gitURL != nil },
             set: { if !$0 { gitURL = nil } })) {

@@ -42,6 +42,7 @@ import SwiftUI
 ///   GET/POST /agent/systemone, POST /agent/systemone/clear — decision-model
 ///                              override for evals (in-memory only)
 ///   POST /browser/open      <- {root, preview?} open browser, optionally preview a file
+///   POST /browser/close     -> close every open file browser
 ///   POST /history/toggle    -> toggle selected tab's message history overlay
 ///   POST /links/resolve, /input/click, GET /links/menu — cmd+click links (DriverServer+Links)
 ///   POST /git/open, GET /git/state, POST /git/stage|unstage|… — Git sheet (DriverServer+Git)
@@ -248,6 +249,10 @@ final class DriverServer {
             }
             NotificationCenter.default.post(
                 name: .pigeonOpenFileBrowser, object: nil, userInfo: userInfo)
+            return LocalHTTP.Response(json: ["ok": true])
+
+        case ("POST", "/browser/close"):
+            NotificationCenter.default.post(name: .pigeonCloseFileBrowser, object: nil)
             return LocalHTTP.Response(json: ["ok": true])
 
         case ("POST", "/history/toggle"):

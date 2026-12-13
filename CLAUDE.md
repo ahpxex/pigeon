@@ -243,6 +243,7 @@ scripts/unit-tests          # 单测：swiftc 直接编只依赖 Foundation 的 
 bun scripts/git-e2e.ts      # Git 面板端到端：建临时仓库，走 /git/* 验状态/行数/历史/行与提交 diff/stage/unstage/refresh/discard/stage all/commit
 bun scripts/remote-e2e.ts   # 远程控制（见上）
 bun scripts/zsh-integration-test.ts  # agent 入口的 zsh 侧：PTY 里的真实交互 zsh + 假 AgentServer，不需要 app
+bun scripts/shortcuts-e2e.ts        # 终端聚焦时各快捷键归谁（/input/shortcut）：⌘F/⌘G/⌘B 走菜单，⌘K/⌘J/⌘L 由视图打开，⌘T 走内核绑定
 scripts/eval                # agent eval（见 Agent 节与 evals/README.md）
 ```
 
