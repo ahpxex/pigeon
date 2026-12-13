@@ -130,3 +130,21 @@ extension Ghostty {
         }
     }
 }
+
+extension Ghostty {
+    /// The kernel's version string. A phone's VT core must be built from
+    /// the same Ghostty: the snapshot format is still evolving, so equal
+    /// format numbers alone don't guarantee the two read it alike.
+    static let version: String = {
+        let info = ghostty_info()
+        guard let pointer = info.version else { return "unknown" }
+        let bytes = UnsafeRawBufferPointer(start: pointer, count: Int(info.version_len))
+        return String(decoding: bytes, as: UTF8.self)
+    }()
+
+    /// The snapshot envelope version this kernel writes
+    /// (`src/terminal/snapshot/envelope.zig`, `version`). Not exported
+    /// through the C API; bump together with a Ghostty upgrade that
+    /// changes it.
+    static let snapshotFormat = 1
+}

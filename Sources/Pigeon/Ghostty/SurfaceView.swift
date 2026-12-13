@@ -675,7 +675,7 @@ extension Ghostty {
         /// Text an input method committed, sent as typed text with no key
         /// or modifiers attached (the key that triggered the commit isn't
         /// what produced it).
-        private func sendCommittedText(_ action: ghostty_input_action_e, text: String) {
+        func sendCommittedText(_ action: ghostty_input_action_e, text: String) {
             guard let surface else { return }
             var key = ghostty_input_key_s()
             key.action = action
