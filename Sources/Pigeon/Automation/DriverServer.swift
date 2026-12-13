@@ -26,6 +26,8 @@ import SwiftUI
 ///   POST /input/key         <- {"key": "enter"} — named key or "ctrl-x"
 ///   POST /input/shortcut    <- {"key": "f", "mods": ["cmd"]} — replays AppKit's key-equivalent
 ///                              order (window, then menu) (DriverServer+Keys)
+///   POST /input/mouse, /input/type; GET /input/responder — click and type into Pigeon's own
+///                              SwiftUI views, read who has the keyboard (DriverServer+Pointer)
 ///   GET  /text[?id=...][&viewport=1] -> raw text of the tab (default: selected):
 ///                              whole screen incl. scrollback, or just what's visible
 ///   GET  /sidebar           -> {collapsed, width}
@@ -685,6 +687,7 @@ final class DriverServer {
             if let response = handleLinksRoute(request, manager: manager) { return response }
             if let response = handleGitRoute(request, manager: manager) { return response }
             if let response = handleKeysRoute(request, manager: manager) { return response }
+            if let response = handlePointerRoute(request, manager: manager) { return response }
             return LocalHTTP.Response(status: 404, error: "unknown endpoint \(request.method) \(request.path)")
         }
     }

@@ -53,6 +53,7 @@ struct PlanCard: View {
                     broker.resolve(id: request.id, decision: .deny(reason: nil), by: .pigeon)
                 }
                 .help("Claude stays in plan mode and asks what to change")
+                .driverFrame("approval.keepPlanning")
                 Button("Answer in Terminal") {
                     broker.resolve(id: request.id, decision: .release, by: .pigeon)
                 }
@@ -63,6 +64,7 @@ struct PlanCard: View {
                     broker.resolve(id: request.id, decision: .allow, by: .pigeon)
                 }
                 .buttonStyle(.borderedProminent)
+                .driverFrame("approval.approvePlan")
             }
             .controlSize(.small)
         }

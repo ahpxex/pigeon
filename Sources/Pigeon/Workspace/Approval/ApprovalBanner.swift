@@ -151,6 +151,7 @@ struct ToolApprovalCard: View {
                 Button("Deny") {
                     broker.resolve(id: request.id, decision: .deny(reason: nil), by: .pigeon)
                 }
+                .driverFrame("approval.deny")
                 Button("Answer in Terminal") {
                     broker.resolve(id: request.id, decision: .release, by: .pigeon)
                 }
@@ -166,6 +167,7 @@ struct ToolApprovalCard: View {
                         broker.resolve(id: request.id, decision: .allow, by: .pigeon)
                     }
                     .buttonStyle(.borderedProminent)
+                    .driverFrame("approval.allow")
                 }
             }
             .controlSize(.small)

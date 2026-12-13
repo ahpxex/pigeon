@@ -54,12 +54,14 @@ struct QuestionCard: View {
                     broker.resolve(id: request.id, decision: .release, by: .pigeon)
                 }
                 .help("Hand the questions back to the agent's own prompt")
+                .driverFrame("approval.release")
                 Spacer()
                 ApprovalID(request: request, help: "Remote: pigeon answer \(request.id) …")
                 Button("Submit") { submit() }
                     .buttonStyle(.borderedProminent)
                     .disabled(answers == nil)
                     .help(answers == nil ? "Answer every question first" : "Send these answers")
+                    .driverFrame("approval.submit")
             }
             .controlSize(.small)
         }
@@ -144,6 +146,7 @@ private struct QuestionView: View {
                         pick.useCustom = false
                     }
                 }
+                .driverFrame("approval.q\(index).option\(number)")
             }
             HStack(spacing: 8) {
                 Button {
@@ -158,6 +161,7 @@ private struct QuestionView: View {
                     Indicator(selected: pick.useCustom, multiSelect: multiSelect)
                 }
                 .buttonStyle(.plain)
+                .driverFrame("approval.q\(index).other")
                 field("Other — your own answer")
             }
             .padding(.leading, 6)
@@ -190,6 +194,7 @@ private struct QuestionView: View {
             .textFieldStyle(.roundedBorder)
             .font(.system(size: 12))
             .focused(focusedField, equals: index)
+            .driverFrame("approval.q\(index).field")
             .onChange(of: pick.custom) { text in
                 guard case .choice(_, let multiSelect) = question.input else { return }
                 let typed = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
