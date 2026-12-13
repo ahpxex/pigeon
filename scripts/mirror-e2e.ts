@@ -15,12 +15,10 @@
 // Needs the dev instance (scripts/pigeonctl launch) and
 // vendor/ghostty-vt-out (scripts/build-ghostty-vt.sh). Opens its own tab and
 // closes it; restores the sidebar.
-import { $ } from "bun";
+import { buildKitProduct } from "./pigeonkit-build";
 
 const PORT = 8790;
 const DRIVER = `http://127.0.0.1:${PORT}`;
-const ROOT = new URL("..", import.meta.url).pathname;
-const KIT = `${ROOT}Packages/PigeonKit`;
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = "") => {
@@ -41,8 +39,7 @@ const run = async (command: string) => {
   await driver("POST", "/input/key", { key: "enter" });
 };
 
-await $`/usr/bin/swift build --package-path ${KIT} --product mirror-check`.quiet();
-const binary = `${KIT}/.build/debug/mirror-check`;
+const binary = await buildKitProduct("mirror-check");
 
 /// One replica following a tab; ask it to verify against a fresh snapshot.
 class Replica {

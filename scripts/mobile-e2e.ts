@@ -21,12 +21,10 @@
 // vendor/ghostty-vt-out (scripts/build-ghostty-vt.sh). Turns the iPhone
 // link on for the run and restores the setting; opens and closes its own
 // tabs; unpairs the stand-in phone.
-import { $ } from "bun";
+import { buildKitProduct } from "./pigeonkit-build";
 
 const PORT = 8790;
 const DRIVER = `http://127.0.0.1:${PORT}`;
-const ROOT = new URL("..", import.meta.url).pathname;
-const KIT = `${ROOT}Packages/PigeonKit`;
 const WINDOW = 1 << 20;
 const OUTPUT_CHUNK = 128 << 10;
 
@@ -59,8 +57,7 @@ async function until(what: () => Promise<boolean>, timeout = 5000) {
   return false;
 }
 
-await $`/usr/bin/swift build --package-path ${KIT} --product link-check`.quiet();
-const binary = `${KIT}/.build/debug/link-check`;
+const binary = await buildKitProduct("link-check");
 
 /// The stand-in phone: one command per line in, one JSON line out.
 class Phone {
