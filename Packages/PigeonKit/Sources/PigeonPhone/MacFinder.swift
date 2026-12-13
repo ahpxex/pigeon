@@ -32,43 +32,60 @@ public enum MacFinder {
         return .hostPort(host: NWEndpoint.Host(host), port: port)
     }
 
-    /// The Bonjour service for `macID`, if one shows up in time (returns
-    /// as soon as it does).
-    static func browse(macID: String, timeout: TimeInterval) async -> [NWEndpoint] {
+    /// Bonjour services advertising `macID`, every one seen in time.
+    ///
+    /// The id isn't a secret (it is in every advertisement), so anyone on
+    /// the network can advertise it too; only the Noise handshake with the
+    /// Mac's key proves which one is real. So all matches are collected
+    /// rather than the first: once one appears, the browse waits
+    /// `settle` longer for others instead of letting the first (possibly
+    /// an impostor's) shadow the rest.
+    static func browse(macID: String, timeout: TimeInterval, settle: TimeInterval = 0.3) async -> [NWEndpoint] {
         let queue = DispatchQueue(label: "pigeon.phone.browse")
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: serviceType, domain: nil), using: .tcp)
         /// Only touched on `queue` (every handler below runs there).
-        final class Outcome: @unchecked Sendable { var done = false }
+        final class Outcome: @unchecked Sendable {
+            var done = false
+            var settling = false
+            var matches: [NWEndpoint] = []
+        }
         let outcome = Outcome()
         return await withCheckedContinuation { (continuation: CheckedContinuation<[NWEndpoint], Never>) in
-            let finish: @Sendable ([NWEndpoint]) -> Void = { endpoints in
+            let finish: @Sendable () -> Void = {
                 guard !outcome.done else { return }
                 outcome.done = true
                 browser.cancel()
-                continuation.resume(returning: endpoints)
+                continuation.resume(returning: outcome.matches)
             }
             browser.browseResultsChangedHandler = { results, _ in
                 for result in results {
-                    if case .bonjour(let txt) = result.metadata, txt["id"] == macID {
-                        finish([result.endpoint])
-                        return
-                    }
+                    guard case .bonjour(let txt) = result.metadata, txt["id"] == macID,
+                          !outcome.matches.contains(result.endpoint)
+                    else { continue }
+                    outcome.matches.append(result.endpoint)
+                }
+                if !outcome.matches.isEmpty, !outcome.settling {
+                    outcome.settling = true
+                    queue.asyncAfter(deadline: .now() + settle) { finish() }
                 }
             }
             browser.stateUpdateHandler = { state in
                 switch state {
-                case .failed, .cancelled: finish([])
+                case .failed, .cancelled: finish()
                 default: break
                 }
             }
             browser.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + timeout) { finish([]) }
+            queue.asyncAfter(deadline: .now() + timeout) { finish() }
         }
     }
 
-    /// Connect over the first endpoint that works. Refusals (the Mac
-    /// answered and said no) stop the search: another path to the same Mac
-    /// would say the same.
+    /// Connect over the first endpoint that works. Only a refusal stops
+    /// the search: it arrives inside the Welcome, after a handshake only
+    /// the real Mac (holding its key) can complete, so another path to it
+    /// would say the same. Anything else from an endpoint (a failed or
+    /// garbled handshake, a closed connection) may be an impostor
+    /// answering for the Mac's id, so the next candidate is tried.
     public static func connect(_ connection: MacConnection, macID: String, hints: [String],
                                pairingSecret: Data? = nil, resume: Bool) async throws -> Link.Welcome {
         let candidates = await endpoints(macID: macID, hints: hints)
@@ -78,8 +95,8 @@ public enum MacFinder {
             do {
                 return try await connection.connect(to: endpoint, pairingSecret: pairingSecret, resume: resume,
                                                     timeout: 4)
-            } catch let failure as SecureChannel.Failure {
-                throw failure
+            } catch SecureChannel.Failure.refused(let reason) {
+                throw SecureChannel.Failure.refused(reason)
             } catch {
                 lastError = error
             }

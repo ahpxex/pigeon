@@ -17,6 +17,8 @@ import PigeonReplica
 //                                asks to continue every attached stream
 //   find <url>                   where MacFinder finds the code's Mac
 //                                (Bonjour by id, then the code's addresses)
+//   findconnect <url>            reconnect through MacFinder, as the app does
+//   silent <host:port>           handshake with something that never answers
 //   stranger                     connect with a key the Mac never saw
 //   otherkernel <version>        connect with the paired keys, claiming a
 //                                different VT core (an unpatched build)
@@ -137,6 +139,32 @@ for await line in lines {
             let endpoints = await MacFinder.endpoints(macID: code.macID, hints: code.lan)
             let bonjour = endpoints.contains { if case .service = $0 { return true } else { return false } }
             emit(["ok": true, "bonjour": bonjour, "endpoints": endpoints.map { "\($0)" }])
+
+        case "findconnect":
+            // Reconnect the paired phone the way the app does: through
+            // MacFinder (Bonjour by id, then the code's addresses).
+            guard words.count == 2, let url = URL(string: String(words[1])) else { throw DriverError("findconnect <url>") }
+            let code = try PairingCode(url: url)
+            let connection = try phone.paired().0
+            let started = Date()
+            let welcome = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan, resume: true)
+            emit(["ok": true, "mac": welcome.mac, "seconds": Date().timeIntervalSince(started)])
+
+        case "silent":
+            // A handshake with something that accepts the connection and
+            // never answers must give up.
+            guard words.count == 2, let endpoint = MacFinder.endpoint(hostPort: String(words[1])) else {
+                throw DriverError("silent <host:port>")
+            }
+            let (connection, _) = try phone.paired()
+            let started = Date()
+            do {
+                _ = try await MacConnection.probe(endpoint, macKey: connection.macKey, phoneKey: phone.phoneKey,
+                                                  pairingSecret: nil, hello: phone.hello, timeout: 2)
+                emit(["ok": true])
+            } catch {
+                emit(["ok": false, "error": MacConnection.describe(error), "seconds": Date().timeIntervalSince(started)])
+            }
 
         case "badsecret":
             let (code, target) = try pairingTarget(words)

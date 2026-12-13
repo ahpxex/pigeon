@@ -164,6 +164,32 @@ try {
     result.ok === false && result.error.includes(`Ghostty ${bareTag} and the Mac with Ghostty ${macKernel}`),
     JSON.stringify(result));
 
+  // MARK: Someone else claiming the Mac's id
+  // The Mac id is public (it's in every advertisement), so anyone on the
+  // network can advertise it. A fake service that accepts connections and
+  // never answers must neither hide the real Mac nor keep the phone
+  // waiting.
+  const silent = Bun.listen({ hostname: "0.0.0.0", port: 0, socket: { data() {} } });
+  result = await phone.ask(`silent 127.0.0.1:${silent.port}`);
+  check("a handshake nobody answers gives up", result.ok === false && /no answer/.test(result.error) && result.seconds < 4,
+    JSON.stringify(result));
+  const macKeyBytes = Buffer.from(new URL(url).searchParams.get("k") ?? "", "base64url");
+  const macID = new Bun.CryptoHasher("sha256").update(macKeyBytes).digest("hex").slice(0, 32);
+  const impostor = Bun.spawn(
+    ["/usr/bin/dns-sd", "-R", "pigeon-e2e-impostor", "_pigeon._tcp", "local", String(silent.port), `id=${macID}`, "v=1"],
+    { stdout: "ignore", stderr: "ignore" });
+  try {
+    await sleep(1500);
+    result = await phone.ask(`find ${url}`);
+    const services = (result.endpoints ?? []).filter((e: string) => e.includes("_pigeon._tcp"));
+    check("an impostor advertising the Mac's id doesn't hide the Mac", services.length >= 2, JSON.stringify(result));
+    result = await phone.ask(`findconnect ${url}`);
+    check("the phone still reaches the real Mac", result.ok === true, JSON.stringify(result));
+  } finally {
+    impostor.kill();
+    silent.stop(true);
+  }
+
   // MARK: Tab list
   let tabs: any[] = [];
   check("the tab list arrives", await until(async () => {

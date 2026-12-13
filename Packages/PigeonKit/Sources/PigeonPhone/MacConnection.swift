@@ -137,8 +137,9 @@ public final class MacConnection: @unchecked Sendable {
                     .map { Link.Hello.Resume(stream: $0.id, tab: $0.tab, lastSeq: $0.lastSeq) }
             }
         }
-        let (channel, welcome) = try await SecureChannel.connect(
-            over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello)
+        let (channel, welcome) = try await Self.handshake(
+            over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello,
+            timeout: timeout)
         let (generation, lost): (Int, [Stream]) = locked {
             self.channel?.close()
             self.channel = channel
@@ -164,10 +165,37 @@ public final class MacConnection: @unchecked Sendable {
                              phoneKey: Curve25519.KeyAgreement.PrivateKey, pairingSecret: Data?,
                              hello: Link.Hello, timeout: TimeInterval = 5) async throws -> Link.Welcome {
         let transport = try await FramedTCPTransport.connect(to: endpoint, timeout: timeout)
-        let (channel, welcome) = try await SecureChannel.connect(
-            over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello)
+        let (channel, welcome) = try await handshake(
+            over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello,
+            timeout: timeout)
         channel.close()
         return welcome
+    }
+
+    /// The Noise handshake, given up after `timeout`: whatever answered on
+    /// this endpoint (possibly not the Mac: Bonjour names can be claimed by
+    /// anyone) must not keep the phone waiting.
+    static func handshake(over transport: FramedTCPTransport, macKey: Curve25519.KeyAgreement.PublicKey,
+                          phoneKey: Curve25519.KeyAgreement.PrivateKey, pairingSecret: Data?,
+                          hello: Link.Hello, timeout: TimeInterval) async throws -> (SecureChannel, Link.Welcome) {
+        try await withThrowingTaskGroup(of: (SecureChannel, Link.Welcome)?.self) { group in
+            group.addTask {
+                try await SecureChannel.connect(
+                    over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            defer { group.cancelAll() }
+            while let result = try await group.next() {
+                if let result { return result }
+                // Timed out: closing the transport ends the handshake's wait.
+                transport.close()
+                throw Failure("no answer from the Mac")
+            }
+            throw Failure("no answer from the Mac")
+        }
     }
 
     /// Close the connection. Streams stay, to resume on the next connect.
