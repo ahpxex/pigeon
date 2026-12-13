@@ -13,6 +13,9 @@ struct TerminalScreen: View {
     /// The terminal's background: the screen around it (the bars, the
     /// status bar) takes its color and its light or dark.
     @State private var background = TerminalBackground.remembered
+    /// A program's screen (vim, less) is shown: always the Mac's grid, so
+    /// the layout can't be picked.
+    @State private var programScreen = false
 
     /// The layout picked for this kind of tab (TerminalLayout).
     private var layout: Binding<String> { isAgentTab ? $agentLayout : $shellLayout }
@@ -70,6 +73,7 @@ struct TerminalScreen: View {
                             Label(shownLayout == .fit ? "Mac Layout" : "Fit to Phone",
                                   systemImage: shownLayout == .fit ? "squareshape.split.3x3" : "text.alignleft")
                         }
+                        .disabled(programScreen)
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -94,6 +98,7 @@ struct TerminalScreen: View {
                                 Label("Mac Layout", systemImage: "squareshape.split.3x3")
                                     .tag(TerminalLayout.grid.rawValue)
                             }
+                            .disabled(programScreen)
                         }
                         Button("Show on Mac", systemImage: "macwindow") {
                             session.send(.select(tab: tabID))
@@ -139,7 +144,8 @@ extension TerminalScreen {
             AgentChatView(chat: chat) { chat.mode = .terminal }
         case .terminal:
             TerminalRepresentable(session: session, tabID: tabID, layout: shownLayout,
-                                  layoutDefaultsKey: TerminalLayout.defaultsKey(agent: isAgentTab)) { color in
+                                  layoutDefaultsKey: TerminalLayout.defaultsKey(agent: isAgentTab),
+                                  onProgramScreen: { programScreen = $0 }) { color in
                 background = color
                 TerminalBackground.remembered = color
             }
@@ -159,6 +165,7 @@ struct TerminalRepresentable: UIViewRepresentable {
     let tabID: String
     let layout: TerminalLayout
     let layoutDefaultsKey: String
+    let onProgramScreen: (Bool) -> Void
     let onBackground: (UIColor) -> Void
 
     func makeUIView(context: Context) -> TerminalView {
@@ -167,6 +174,7 @@ struct TerminalRepresentable: UIViewRepresentable {
         view.preferredLayout = layout
         view.layoutDefaultsKey = layoutDefaultsKey
         view.onBackground = onBackground
+        view.onProgramScreen = onProgramScreen
         view.attach()
         return view
     }
@@ -175,6 +183,7 @@ struct TerminalRepresentable: UIViewRepresentable {
         view.preferredLayout = layout
         view.layoutDefaultsKey = layoutDefaultsKey
         view.onBackground = onBackground
+        view.onProgramScreen = onProgramScreen
     }
 
     static func dismantleUIView(_ view: TerminalView, coordinator: ()) {

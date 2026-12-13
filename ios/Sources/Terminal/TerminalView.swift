@@ -76,6 +76,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
     /// The terminal's background, for what surrounds the view (the bars
     /// above it, the status bar, the keyboard): called when it changes.
     var onBackground: ((UIColor) -> Void)?
+    /// Whether a program's screen (vim, less) is shown — always as the
+    /// grid, whatever the layout picked: called when it changes.
+    var onProgramScreen: ((Bool) -> Void)?
+    private var programScreen = false
     private var shownBackground: ScreenFrame.Color?
 
     private var screenVersion = -1
@@ -167,9 +171,11 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
         refresh = false
         let preferred = preferredLayout
         var next: (frame: ScreenFrame, version: Int, layout: TerminalLayout)?
+        var alternate = false
         session.connection.withStream(stream) { stream in
             guard let replica = stream.replica else { return }
             let layout: TerminalLayout = replica.isAlternateScreen ? .grid : preferred
+            alternate = replica.isAlternateScreen
             switch layout {
             case .grid: prepareGridCapture(stream.screen, replica: replica)
             case .fit: prepareFitCapture(stream.screen, replica: replica)
@@ -179,6 +185,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UITextInput {
             holding = stream.screen.isHolding
         }
         guard let next else { return }
+        if alternate != programScreen {
+            programScreen = alternate
+            onProgramScreen?(alternate)
+        }
         if next.layout != shownLayout {
             // Into a program's screen or back out: start at the live end.
             shownLayout = next.layout
