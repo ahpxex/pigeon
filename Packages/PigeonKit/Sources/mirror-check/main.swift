@@ -11,7 +11,7 @@ import PigeonReplica
 //            fresh snapshot: {"ok", "frames", "bytes", "resizes",
 //            "snapshots", "plainEqual", "vtEqual", "diff"?}
 //   text     the replica's plain text (all of it): {"text"}
-//   screen   the viewport as the phone draws it (ReplicaScreen, from the
+//   screen [N]  the viewport as the phone draws it, N rows of overscan (ReplicaScreen, from the
 //            render state): {"text", "cols", "rows", "cursor"?, ...}
 //   slow N   poll only every N seconds (a phone on a slow link), 0 = normal
 //   quit
@@ -92,13 +92,15 @@ do {
             let text = (try? follower.replica?.formatted(.plain)) ?? Data()
             lock.unlock()
             emit(["text": String(decoding: text, as: UTF8.self)])
-        case "screen":
+        case let command where command == "screen" || command.hasPrefix("screen "):
             lock.lock()
+            screen.overscanAbove = Int(command.dropFirst(6).trimmingCharacters(in: .whitespaces)) ?? 0
             if let replica = follower.replica { screen.update(from: replica) }
             let frame = screen.frame
             lock.unlock()
-            var result: [String: Any] = ["text": frame.plainText, "cols": frame.cols, "rows": frame.rows.count,
-                                         "scrollTotal": frame.scrollbar.total, "atBottom": frame.scrollbar.atBottom]
+            var result: [String: Any] = ["text": frame.plainText, "cols": frame.cols, "rows": frame.rows.count - frame.rowsAbove,
+                                         "scrollTotal": frame.scrollbar.total, "atBottom": frame.scrollbar.atBottom,
+                                         "rowsAbove": frame.rowsAbove, "captured": frame.rows.count]
             if let cursor = frame.cursor { result["cursor"] = [cursor.x, cursor.y] }
             emit(result)
         case let command where command.hasPrefix("slow "):

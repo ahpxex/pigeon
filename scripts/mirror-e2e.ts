@@ -71,7 +71,7 @@ class Replica {
   }
   verify(): Promise<any> { return this.ask("verify"); }
   text(): Promise<any> { return this.ask("text"); }
-  screen(): Promise<any> { return this.ask("screen"); }
+  screen(overscan = 0): Promise<any> { return this.ask(overscan ? `screen ${overscan}` : "screen"); }
   slow(seconds: number): Promise<any> { return this.ask(`slow ${seconds}`); }
   quit() { this.proc.stdin.write("quit\n"); this.proc.stdin.flush(); }
 }
@@ -125,6 +125,17 @@ await screenMatches(replica, "the phone draws the same viewport (styles, wide ch
 await run("seq 1 20000");
 await sleep(2500);
 result = await verify(replica, "20k lines of scrollback", (r) => [r.bytes > 100_000, `only ${r.bytes} bytes`]);
+// With more room on the phone than the Mac's grid, the rows above the
+// viewport come from scrollback (overscan); the viewport itself is
+// unchanged.
+let overscan = await replica.screen(3);
+check("overscan captures scrollback above the viewport",
+  overscan.rowsAbove === 3 && overscan.captured === overscan.rows + 3 && overscan.scrollTotal > overscan.rows,
+  JSON.stringify({ ...overscan, text: undefined }));
+const lastBefore = (overscan.text ?? "").split("\n").filter((l: string) => l.trim() !== "").at(-1);
+overscan = await replica.screen(0);
+check("…without changing the viewport", (overscan.text ?? "").split("\n").filter((l: string) => l.trim() !== "").at(-1) === lastBefore,
+  JSON.stringify(overscan.text?.slice(-200)));
 
 await run("seq 1 500 | less");
 await sleep(1000);
