@@ -124,7 +124,10 @@ final class PermissionBroker: ObservableObject {
 
     enum Resolver {
         case pigeon
+        /// The `pigeon` CLI.
         case remote
+        /// A paired iPhone.
+        case phone
         /// The hook went away: answered in the agent's own prompt, or the
         /// turn was interrupted.
         case agent
@@ -136,6 +139,7 @@ final class PermissionBroker: ObservableObject {
             switch self {
             case .pigeon: return "in Pigeon"
             case .remote: return "remotely"
+            case .phone: return "from the iPhone"
             case .agent: return "in the terminal"
             case .timeout: return "after timing out"
             case .tabClosed: return "because the tab was closed"

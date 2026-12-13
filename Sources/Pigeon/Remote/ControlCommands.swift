@@ -122,7 +122,7 @@ enum ControlCommands {
         case "send":
             return await context.send()
         case "interrupt", "stop":
-            return context.interrupt()
+            return await context.interrupt()
         case "key":
             return context.key()
         case "approvals":
@@ -318,72 +318,45 @@ struct ControlContext {
 
     // MARK: Actions
 
-    /// C0 (except newline and tab), DEL and C1 controls.
-    private static func isDisallowedControl(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0x0A, 0x09: return false
-        case 0x00..<0x20, 0x7F...0x9F: return true
-        default: return false
-        }
-    }
-
     func send() async -> Response {
         if let refusal = refuseInsidePigeon() { return refusal }
         guard invocation.words.count >= 2 else {
             return .fail(400, "usage: pigeon send <session> <message>")
         }
         let message = invocation.words.dropFirst().joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return .fail(400, "the message is empty") }
-        // The text goes in as a bracketed paste: a control character
-        // has no business in a message, and ESC could end the paste early
-        // and turn the rest into keystrokes.
-        if let control = message.unicodeScalars.first(where: Self.isDisallowedControl) {
-            return .fail(400, "the message contains a control character "
-                + "(U+\(String(format: "%04X", control.value))); send plain text")
+        // Checked before the tab, so a bad message is reported as such.
+        if case .failure(let refusal) = AgentActions.validate(message: message) {
+            return fail(refusal, tab: nil)
         }
-        guard message.count <= 20_000 else { return .fail(400, "the message is too long (20000 characters max)") }
         guard let tab = resolveTab() else { return tabError() }
-        if let problem = typingProblem(tab) { return problem }
-
-        let surfaceID = tab.surfaceView.agentSurfaceID
-        if let request = broker.requests(for: surfaceID).first {
-            return .fail(409, "\(ControlText.shortID(tab)) is waiting for \(ControlText.waitingFor(request)) — "
-                + "answer it first (\(ControlText.actionHint(request))).")
+        let sent: AgentActions.Sent
+        switch await AgentActions.send(message, to: tab) {
+        case .success(let result): sent = result
+        case .failure(let refusal): return fail(refusal, tab: tab)
         }
-        if let attention = store.sessions[surfaceID]?.attention {
-            return .fail(409, "\(ControlText.shortID(tab)) is waiting on a prompt (\(attention)); typed text "
-                + "would go into it. Look with `pigeon screen \(ControlText.shortID(tab))` and answer with `pigeon key`.")
-        }
-        let wasBusy = tab.isBusy
-        tab.surfaceView.sendText(message)
-        // Let the TUI finish handling the paste before Enter arrives.
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        guard typingProblem(tab) == nil else {
-            return .fail(409, "the agent left the foreground while sending; Enter was not pressed")
-        }
-        ControlKeys.press("enter", on: tab.surfaceView)
 
         let id = ControlText.shortID(tab)
         let cursor = store.lastSeq
         if invocation.json {
-            return .ok(ControlText.json(["ok": true, "id": id, "was_busy": wasBusy, "cursor": cursor]))
+            return .ok(ControlText.json(["ok": true, "id": id, "was_busy": sent.wasBusy, "cursor": cursor]))
         }
-        let state = wasBusy
+        let state = sent.wasBusy
             ? "It was busy, so the agent queues the message until its current turn ends."
             : "It is working on it now."
         return .ok("Sent to \(id). \(state)\n"
             + "Wait for the reply: `pigeon events --since \(cursor) --wait 60`, then `pigeon show \(id)`.\n")
     }
 
-    func interrupt() -> Response {
+    func interrupt() async -> Response {
         if let refusal = refuseInsidePigeon() { return refusal }
         guard let tab = resolveTab() else { return tabError() }
-        if let problem = typingProblem(tab) { return problem }
-        ControlKeys.press("escape", on: tab.surfaceView)
+        let interrupted: AgentActions.Interrupted
+        switch await AgentActions.interrupt(tab) {
+        case .success(let result): interrupted = result
+        case .failure(let refusal): return fail(refusal, tab: tab)
+        }
         var out = "Pressed Esc in \(ControlText.shortID(tab)) (interrupts the current turn).\n"
-        if store.sessions[tab.surfaceView.agentSurfaceID]?.source
-            == ActivityHooks.Source.claudeCode.rawValue {
+        if !interrupted.reportsInterrupts {
             // Claude Code fires no hook for a user interrupt.
             out += "Claude Code doesn't report interrupts, so it may keep showing as working "
                 + "until its next message; check with `pigeon screen \(ControlText.shortID(tab))`.\n"
@@ -397,7 +370,9 @@ struct ControlContext {
             return .fail(400, "usage: pigeon key <session> <\(ControlKeys.names)>")
         }
         guard let tab = resolveTab() else { return tabError() }
-        if let problem = typingProblem(tab), !launchedAgentInFront(tab) { return problem }
+        if let problem = AgentActions.typingProblem(tab), !launchedAgentInFront(tab) {
+            return fail(problem, tab: tab)
+        }
         let name = invocation.words[1].lowercased()
         guard ControlKeys.press(name, on: tab.surfaceView) else {
             return .fail(400, "unknown key '\(name)'; use one of: \(ControlKeys.names)")
@@ -410,15 +385,13 @@ struct ControlContext {
         guard let id = invocation.words.first?.lowercased() else {
             return .fail(400, "usage: pigeon \(allow ? "approve <id>" : "deny <id> [reason]")")
         }
-        guard let request = broker.request(id: id) else {
-            return .fail(404, "no pending approval '\(id)' (already answered or withdrawn). See `pigeon approvals`.")
-        }
         let reason = invocation.words.dropFirst().joined(separator: " ")
         let decision: PermissionBroker.Decision = allow
             ? .allow : .deny(reason: reason.isEmpty ? nil : reason)
-        if let problem = request.problem(with: decision) { return .fail(400, problem) }
-        guard broker.resolve(id: id, decision: decision, by: .remote) else {
-            return .fail(404, "approval '\(id)' was answered meanwhile")
+        let request: PermissionBroker.Request
+        switch AgentActions.decide(id, decision, by: .remote) {
+        case .success(let decided): request = decided
+        case .failure(let refusal): return fail(refusal, noun: "approval")
         }
         let verb: String
         switch (allow, request.kind) {
@@ -449,8 +422,8 @@ struct ControlContext {
         } catch {
             return .fail(400, "\(error.message). The questions:\n" + form.text)
         }
-        guard broker.resolve(id: id, decision: .answer(answers), by: .remote) else {
-            return .fail(404, "question '\(id)' was answered meanwhile")
+        if case .failure(let refusal) = AgentActions.decide(id, .answer(answers), by: .remote) {
+            return fail(refusal, noun: "question")
         }
         var out = "Answered \(id):\n"
         for question in form.questions {
@@ -522,24 +495,43 @@ struct ControlContext {
         }
     }
 
-    /// Typing is only safe while the agent that reported in is the pty's
-    /// foreground process group: after a crash or kill (no final hook)
-    /// the shell is back in front and text would run as commands; with
-    /// the agent in the background, text would go to whatever job is in
-    /// front.
-    private func typingProblem(_ tab: TerminalTab) -> Response? {
-        let id = ControlText.shortID(tab)
-        guard let record = store.sessions[tab.surfaceView.agentSurfaceID], record.active else {
+    /// A refusal in the CLI's words.
+    private func fail(_ refusal: AgentActions.Refusal, tab: TerminalTab?) -> Response {
+        let id = tab.map(ControlText.shortID) ?? "the tab"
+        switch refusal {
+        case .noAgent:
             return .fail(409, "\(id) has no running coding agent; refusing to type into a shell.")
-        }
-        guard let agentGroup = record.agentProcessGroup,
-              tab.surfaceView.foregroundProcessGroup == agentGroup
-        else {
+        case .agentNotInForeground:
             return .fail(409, "the agent in \(id) isn't the program in the terminal's foreground "
                 + "(it may have exited, or it runs in the background); "
                 + "refusing to type into whatever is in front.")
+        case .awaitingApproval(let request):
+            return .fail(409, "\(id) is waiting for \(ControlText.waitingFor(request)) — "
+                + "answer it first (\(ControlText.actionHint(request))).")
+        case .needsInput(let attention):
+            return .fail(409, "\(id) is waiting on a prompt (\(attention)); typed text "
+                + "would go into it. Look with `pigeon screen \(id)` and answer with `pigeon key`.")
+        case .emptyMessage:
+            return .fail(400, "the message is empty")
+        case .controlCharacter(let control):
+            return .fail(400, "the message contains a control character "
+                + "(U+\(String(format: "%04X", control.value))); send plain text")
+        case .tooLong(let limit):
+            return .fail(400, "the message is too long (\(limit) characters max)")
+        case .leftForegroundWhileSending:
+            return .fail(409, "the agent left the foreground while sending; Enter was not pressed")
         }
-        return nil
+    }
+
+    private func fail(_ refusal: AgentActions.DecisionRefusal, noun: String) -> Response {
+        switch refusal {
+        case .noSuchRequest(let id):
+            return .fail(404, "no pending \(noun) '\(id)' (already answered or withdrawn). See `pigeon approvals`.")
+        case .notApplicable(let problem):
+            return .fail(400, problem)
+        case .answeredMeanwhile(let id):
+            return .fail(404, "\(noun) '\(id)' was answered meanwhile")
+        }
     }
 
     /// A tab opened by `pigeon new` whose launched agent is up but hasn't
