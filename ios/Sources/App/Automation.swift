@@ -39,6 +39,13 @@ import UIKit
 ///   pan    {x}                    scroll sideways to content x (points)
 ///   scroll {row?}                 put scrollback row `row` at the top, or
 ///                                 back to the live screen without one
+///   view   {mode}                 a tab's view: "chat" or "terminal"
+///   agent-send {text}             write a message in the chat and send it
+///   agent-interrupt               the chat's stop button
+///   agent-decide {request, decision, reason?, picks?}
+///                                 a request card's buttons: decision is
+///                                 allow, deny or answer (picks: one
+///                                 {options, custom, useCustom} per question)
 ///   state                         just rewrite the state file
 @MainActor
 enum Automation {
@@ -52,6 +59,7 @@ enum Automation {
 
     private static weak var model: AppModel?
     private static weak var terminal: TerminalView?
+    private static weak var chat: AgentChatModel?
     private static var state: [String: Any] = [:]
     private static var commandsRun = 0
     private static var lastCols = 0
@@ -157,11 +165,43 @@ enum Automation {
             let maxX = max(0, terminal.contentSize.width - terminal.bounds.width)
             terminal.setContentOffset(CGPoint(x: min(max(0, CGFloat(x.doubleValue)), maxX),
                                               y: terminal.contentOffset.y), animated: false)
+        case "view":
+            chat?.mode = AgentChatModel.Mode(rawValue: string("mode"))
+        case "agent-send":
+            guard let chat else { break }
+            chat.draft = string("text")
+            chat.send()
+        case "agent-interrupt":
+            chat?.interrupt()
+        case "agent-decide":
+            guard let chat else { break }
+            let decision: PigeonLink.Link.Agent.Decision
+            switch string("decision") {
+            case "allow": decision = .allow
+            case "deny": decision = .deny(reason: command["reason"] as? String)
+            default:
+                let picks = (command["picks"] as? [[String: Any]] ?? []).map { pick in
+                    PigeonLink.Link.Agent.Pick(
+                        options: (pick["options"] as? [NSNumber] ?? []).map(\.intValue),
+                        custom: pick["custom"] as? String ?? "",
+                        useCustom: pick["useCustom"] as? Bool ?? false)
+                }
+                decision = .answer(picks)
+            }
+            let request = string("request")
+            Task { await chat.decide(request, decision) }
         case "forget":
             if let session = model.session(string("mac")) { model.forget(session) }
         default:
             break
         }
+    }
+
+    /// A tab screen appeared: the chat commands drive its model.
+    static func chatAppeared(_ model: AgentChatModel) {
+        guard enabled else { return }
+        chat = model
+        writeState()
     }
 
     /// Called whenever a terminal view drew a new frame.
@@ -202,6 +242,30 @@ enum Automation {
             ]
         } else {
             state["terminal"] = nil
+        }
+        if let chat {
+            let view = chat.view
+            state["chat"] = [
+                "tab": chat.tabID,
+                "mode": chat.shownMode(agentTab: view.status.source != nil).rawValue,
+                "source": view.status.source as Any,
+                "state": view.status.state?.rawValue as Any,
+                "attention": view.status.attention as Any,
+                "workingFor": view.workingFor() as Any,
+                "exchanges": view.exchanges.map { exchange -> [String: Any] in
+                    ["id": exchange.id, "prompt": exchange.prompt as Any, "reply": exchange.reply as Any,
+                     "finished": exchange.finished]
+                },
+                "requests": view.status.requests.map { request -> [String: Any] in
+                    ["id": request.id, "kind": request.kind.rawValue, "tool": request.tool, "input": request.input]
+                },
+                "outbox": chat.outbox.map { ["text": $0.text, "delivered": $0.delivered] },
+                "draft": chat.draft,
+                "error": chat.error as Any,
+                "composeProblem": chat.composeProblem as Any,
+            ] as [String: Any]
+        } else {
+            state["chat"] = nil
         }
         state["path"] = model.path.map { "\($0)" }
         state["macs"] = model.sessions.map { session -> [String: Any] in

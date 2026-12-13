@@ -16,6 +16,11 @@
 //   back at the bottom it follows output again;
 // - zoom: wider than the screen, a sideways pan holds, output, scrollback
 //   and the cursor's column while typing all still right;
+// - a coding agent's tab (the stand-in agent, real hooks) opens as a
+//   chat: a message written there is typed into the agent; its prompt,
+//   working state and final reply show up; a tool approval and a
+//   question are answered from their cards; the terminal view is a tap
+//   away;
 // - background and back with a tab open, and the Mac's iPhone switch off
 //   and on: the app reconnects and catches up;
 // - relaunching the app reconnects to the paired Mac without a code.
@@ -32,7 +37,8 @@
 // app so it starts unpaired, turns the iPhone link on for the run and
 // restores it, opens and closes its own tab, and unpairs on both sides.
 import { $ } from "bun";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -169,6 +175,7 @@ await $`xcrun simctl uninstall ${device} ${BUNDLE}`.nothrow().quiet();
 await $`xcrun simctl install ${device} ${APP}`.quiet();
 const app = new PhoneApp();
 let macID = "";
+let agentTab = "";
 try {
   await app.launch();
 
@@ -321,6 +328,71 @@ try {
     return Math.abs(t.contentWidth - t.visibleWidth) < 1 && t.visibleX === 0;
   }), JSON.stringify(await zoomed()));
 
+  // A coding agent's tab, as a chat.
+  agentTab = (await driver("POST", "/tabs/new")).id;
+  await sleep(1500);
+  const portFile = join(mkdtempSync(join(tmpdir(), "pigeon-ios-e2e-")), "port");
+  await driver("POST", "/tabs/select", { id: agentTab });
+  await driver("POST", "/input/text", `bun ${join(ROOT, "scripts/remote-e2e-agent.ts")} ${portFile}`);
+  await driver("POST", "/input/key", { key: "enter" });
+  await until(async () => existsSync(portFile) && (await Bun.file(portFile).text()).trim() !== "");
+  const agentPort = (await Bun.file(portFile).text()).trim();
+  const fire = (event: string, source: string, input: unknown) =>
+    fetch(`http://127.0.0.1:${agentPort}/hook`, { method: "POST", body: JSON.stringify({ event, source, input }) })
+      .then((response) => response.text());
+  await fire("ping", "claude-code", { hook_event_name: "SessionStart", source: "startup" });
+  await app.send({ command: "open", mac: macID, tab: agentTab });
+  let chat: any = null;
+  const chatState = async () => (chat = (await app.state())?.chat);
+  check("an agent's tab opens as a chat", await until(async () =>
+    (await chatState())?.tab === agentTab && chat.mode === "chat" && chat.source === "claude-code" && chat.state === "idle"),
+    JSON.stringify(chat));
+  await app.send({ command: "agent-send", text: "from-iphone-$((3*3))" });
+  check("a message written in the chat is typed into the agent", await until(async () =>
+    (await driver("GET", `/text?id=${agentTab}`)).split("from-iphone-$((3*3))").length >= 3));
+  check("…and waits as sent until the agent reports it", await until(async () =>
+    (await chatState())?.outbox?.[0]?.delivered === true), JSON.stringify(chat));
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "from-iphone-$((3*3))" });
+  check("the agent's report turns it into the conversation, working", await until(async () => {
+    await chatState();
+    return chat?.outbox?.length === 0 && chat?.exchanges?.at(-1)?.prompt === "from-iphone-$((3*3))"
+      && chat?.state === "working" && typeof chat?.workingFor === "number";
+  }), JSON.stringify(chat));
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "## Done\n\nThe **build** passes. See [the log](https://example.com/log).",
+  });
+  check("the final reply shows", await until(async () =>
+    (await chatState())?.exchanges?.at(-1)?.reply?.startsWith("## Done") && chat.state === "idle"), JSON.stringify(chat));
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-chat.png`.nothrow().quiet();
+
+  let held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "make clean", description: "Clean up" } });
+  check("a tool approval shows as a card", await until(async () =>
+    (await chatState())?.requests?.[0]?.input === "make clean" && chat.composeProblem != null), JSON.stringify(chat));
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-approval.png`.nothrow().quiet();
+  await app.send({ command: "agent-decide", request: chat.requests[0].id, decision: "allow" });
+  check("Allow on the card reaches the agent",
+    JSON.parse(await held).hookSpecificOutput?.decision?.behavior === "allow");
+  held = fire("permission", "claude-code", { tool_name: "AskUserQuestion", tool_input: { questions: [
+    { question: "Which database?", header: "DB", multiSelect: false,
+      options: [{ label: "Postgres", description: "relational" }, { label: "SQLite" }] },
+  ] } });
+  check("a question shows as a card", await until(async () => (await chatState())?.requests?.[0]?.kind === "questions"),
+    JSON.stringify(chat));
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-question.png`.nothrow().quiet();
+  await app.send({ command: "agent-decide", request: chat.requests[0].id, decision: "answer",
+                   picks: [{ options: [1] }] });
+  const answered = JSON.parse(await held).hookSpecificOutput?.decision;
+  check("its answer reaches the agent", answered?.updatedInput?.answers?.["Which database?"] === "SQLite",
+    JSON.stringify(answered));
+  await app.send({ command: "view", mode: "terminal" });
+  check("the terminal view is one switch away", await until(async () => {
+    const state = await app.state();
+    return state?.chat?.mode === "terminal" && state?.terminal?.tab === agentTab;
+  }));
+  await app.send({ command: "open", mac: macID, tab });
+  await driver("POST", "/tabs/close", { id: agentTab });
+  agentTab = "";
+
   // Background and back, with the tab open.
   await $`xcrun simctl launch ${device} com.apple.Preferences`.quiet();
   check("in the background the app lets go", await until(async () => (await newDevices())[0]?.connected === false));
@@ -352,6 +424,7 @@ try {
   }
   await driver("POST", "/mobile/pair/end");
   await driver("POST", "/tabs/close", { id: tab });
+  if (agentTab) await driver("POST", "/tabs/close", { id: agentTab });
   if (!initial.enabled) await driver("POST", "/mobile/enable", { enabled: false });
   await $`xcrun simctl terminate ${device} ${BUNDLE}`.nothrow().quiet();
 }
