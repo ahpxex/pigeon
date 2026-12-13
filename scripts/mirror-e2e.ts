@@ -74,6 +74,7 @@ class Replica {
   }
   verify(): Promise<any> { return this.ask("verify"); }
   text(): Promise<any> { return this.ask("text"); }
+  slow(seconds: number): Promise<any> { return this.ask(`slow ${seconds}`); }
   quit() { this.proc.stdin.write("quit\n"); this.proc.stdin.flush(); }
 }
 
@@ -147,6 +148,55 @@ await sleep(400);
 await verify(replica, "kitty keyboard flags, modes and cursor style");
 await run(String.raw`printf '\e[<u\e[?2004l\e[0 q'`);
 await sleep(300);
+
+// Colors set by the program, then reset to the configured defaults
+// (which travel in the snapshot), and the cursor style back to default.
+await run(String.raw`printf '\e]4;1;#123456\a\e]10;#abcdef\a\e]11;#202020\a\e[4 q\e[31mpalette\e[0m\n'`);
+await sleep(400);
+await verify(replica, "OSC 4/10/11 colors and a cursor style set by the program");
+await run(String.raw`printf '\e]104\a\e]110\a\e]111\a\e[0 q'`);
+await sleep(400);
+await verify(replica, "OSC 104/110/111 resets and cursor style back to default");
+
+// RIS: a full reset made by the program (pty bytes, not the binding).
+await run(String.raw`printf 'before\e[?1049h\e[31m\ecafter reset\n'`);
+await sleep(400);
+await verify(replica, "full reset (RIS) from the program");
+
+// A Kitty image the Mac reads from a file the phone doesn't have: the
+// kernel asks for a resync, and the snapshot carries the pixels.
+const pixels = "/tmp/pigeon-mirror-e2e.rgb";
+await Bun.write(pixels, new Uint8Array(4 * 4 * 3).fill(200));
+const pathB64 = Buffer.from(pixels).toString("base64");
+const imageSnapshots = (await replica.verify()).snapshots;
+await run(`printf '\\e_Ga=T,t=f,f=24,s=4,v=4,q=2;${pathB64}\\e\\\\'; echo ' image-sent'`);
+await sleep(800);
+await verify(replica, "Kitty image from a file resyncs", (r) => [r.snapshots > imageSnapshots, `snapshots ${imageSnapshots} → ${r.snapshots}`]);
+
+// A flood, with a viewer joining in the middle of it and another one
+// reading slowly (a phone on a bad link): the slow one falls more than the
+// budget behind and is caught up by spaced-out snapshots, never by making
+// the terminal wait.
+const slow = new Replica(tab);
+await sleep(600);
+await slow.slow(1.5);
+const floodStart = Date.now();
+await run(String.raw`yes "$(printf '%0120d' 7)" | head -c 40000000; echo flood-done`);
+await sleep(700);
+const joiner = new Replica(tab);
+for (let i = 0; i < 60; i++) {
+  await sleep(500);
+  const text: string = (await joiner.text()).text ?? "";
+  if (text.includes("flood-done")) break;
+}
+const floodSeconds = (Date.now() - floodStart) / 1000;
+await slow.slow(0);
+await verify(joiner, "joined in the middle of a 40 MB flood");
+await verify(replica, "the original replica kept up");
+result = await verify(slow, "a slow viewer catches up by snapshots", (r) => [r.snapshots > 1, `snapshots ${r.snapshots}`]);
+console.log(`     (flood took ${floodSeconds.toFixed(1)} s; slow viewer used ${result.snapshots} snapshots)`);
+joiner.quit();
+slow.quit();
 
 // A config reload changes colors without pty bytes: the kernel says
 // resync and the replica gets a new snapshot.

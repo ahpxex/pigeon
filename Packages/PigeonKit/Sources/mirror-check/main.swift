@@ -10,6 +10,7 @@ import PigeonReplica
 //            fresh snapshot: {"ok", "frames", "bytes", "resizes",
 //            "snapshots", "plainEqual", "vtEqual", "diff"?}
 //   text     the replica's plain text: {"text"}
+//   slow N   poll only every N seconds (a phone on a slow link), 0 = normal
 //   quit
 //
 // usage: mirror-check <driver port> [tab id]
@@ -123,6 +124,7 @@ do {
     // Follow in the background; commands arrive on stdin.
     let lock = NSLock()
     var failure: String?
+    var pollInterval: TimeInterval = 0.03
     let pollThread = Thread {
         while true {
             lock.lock()
@@ -130,7 +132,10 @@ do {
             let stop = follower.closed || failure != nil
             lock.unlock()
             if stop { return }
-            Thread.sleep(forTimeInterval: 0.03)
+            lock.lock()
+            let interval = pollInterval
+            lock.unlock()
+            Thread.sleep(forTimeInterval: interval)
         }
     }
     pollThread.start()
@@ -187,6 +192,12 @@ do {
             let text = (try? follower.replica?.formatted(.plain)) ?? Data()
             lock.unlock()
             emit(["text": String(decoding: text, as: UTF8.self)])
+        case let command where command.hasPrefix("slow "):
+            let seconds = Double(command.dropFirst(5)) ?? 0
+            lock.lock()
+            pollInterval = seconds > 0 ? seconds : 0.03
+            lock.unlock()
+            emit(["ok": true])
         case "quit":
             exit(0)
         default:
