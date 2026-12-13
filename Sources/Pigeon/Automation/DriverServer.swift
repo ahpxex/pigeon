@@ -688,6 +688,7 @@ final class DriverServer {
             if let response = handleGitRoute(request, manager: manager) { return response }
             if let response = handleKeysRoute(request, manager: manager) { return response }
             if let response = handlePointerRoute(request, manager: manager) { return response }
+            if let response = handleMirrorRoute(request, manager: manager) { return response }
             return LocalHTTP.Response(status: 404, error: "unknown endpoint \(request.method) \(request.path)")
         }
     }
