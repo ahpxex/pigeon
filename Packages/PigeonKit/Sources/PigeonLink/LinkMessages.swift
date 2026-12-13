@@ -132,6 +132,11 @@ public enum Link {
 
     public enum Control: Equatable, Sendable {
         // Phone → Mac
+        /// The phone's first message on every connection: it is listening,
+        /// send the tab list. On a pairing connection this is also the
+        /// proof the phone knows the code's secret (see
+        /// `SecureChannel.accept`), so the Mac sends nothing before it.
+        case ready
         /// Start mirroring a tab as `stream` (chosen by the phone).
         case attach(stream: UInt32, tab: String)
         case detach(stream: UInt32)
@@ -189,6 +194,7 @@ extension Link.Control: Codable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .t) {
+        case "ready": self = .ready
         case "attach": self = .attach(stream: try c.decode(UInt32.self, forKey: .stream), tab: try c.decode(String.self, forKey: .tab))
         case "detach": self = .detach(stream: try c.decode(UInt32.self, forKey: .stream))
         case "ack": self = .ack(stream: try c.decode(UInt32.self, forKey: .stream), seq: try c.decode(UInt64.self, forKey: .seq))
@@ -208,6 +214,8 @@ extension Link.Control: Codable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
+        case .ready:
+            try c.encode("ready", forKey: .t)
         case .attach(let stream, let tab):
             try c.encode("attach", forKey: .t); try c.encode(stream, forKey: .stream); try c.encode(tab, forKey: .tab)
         case .detach(let stream):

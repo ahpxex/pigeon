@@ -150,11 +150,14 @@ public final class MemoryTransport: LinkTransport, @unchecked Sendable {
     }
 
     public func send(_ message: Data) async throws {
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
         guard !isClosed, let peer else { throw LinkTransportClosed("closed") }
         peer.deliver(message)
+    }
+
+    private var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
     }
 
     public func receive() async throws -> Data {

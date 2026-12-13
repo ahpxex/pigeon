@@ -8,6 +8,7 @@ final class ChannelTests: XCTestCase {
         let big = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 7) })
         let text = Data(String(repeating: "\u{1B}[32mok\u{1B}[0m line of output\r\n", count: 20_000).utf8)
         let messages: [Link.Message] = [
+            .control(.ready),
             .control(.attach(stream: 7, tab: "T")),
             .control(.detach(stream: 7)),
             .control(.ack(stream: 7, seq: 1 << 40)),
