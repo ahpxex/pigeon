@@ -62,6 +62,13 @@ final class AgentServer {
     func start() {
         guard listener == nil else { return }
         if let lastFailure, Date().timeIntervalSince(lastFailure) < Self.retryInterval { return }
+        listen(on: .any)
+    }
+
+    /// `port`: .any for a new port; a listener that failed after it was up
+    /// comes back on the port it had, which every surface's environment
+    /// already carries.
+    private func listen(on port: NWEndpoint.Port) {
         // Port 0: the kernel assigns a free ephemeral port. The port is
         // injected into each surface's environment, so nothing needs it
         // to be predictable — and a fixed range would collide when
@@ -71,7 +78,7 @@ final class AgentServer {
         // callback reports the failure, so a naive scan "binds" a port
         // another instance owns and traffic silently crosses instances.
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
         guard let listener = try? NWListener(using: params) else {
             Ghostty.logger.error("agent server: failed to create listener")
             lastFailure = Date()
@@ -110,6 +117,24 @@ final class AgentServer {
         lastFailure = nil
         boundPort = bound.rawValue
         Ghostty.logger.info("agent server on 127.0.0.1:\(bound.rawValue)")
+        // A listener can fail long after it was up. Unwatched, the hooks of
+        // every tab would then fail silently (the reporter never breaks
+        // the agent) until Pigeon restarts.
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            guard case .failed(let error) = state else { return }
+            DispatchQueue.main.async {
+                guard let self, let listener, self.listener === listener else { return }
+                Ghostty.logger.error("agent server: listener failed (\(String(describing: error), privacy: .public)), listening again on \(bound.rawValue)")
+                listener.cancel()
+                self.listener = nil
+                self.listen(on: bound)
+                if self.listener == nil {
+                    // The port is gone: new tabs get a new one (after the
+                    // retry interval); tabs already open can't report.
+                    self.boundPort = 0
+                }
+            }
+        }
     }
 
     // MARK: Requests
