@@ -34,6 +34,8 @@ Sources/Pigeon/
 │   ├── SurfaceSearch.swift  #   读屏：screenTail（屏幕尾部）、搜索用的分块 dump、grid origin
 │   ├── SurfaceLinks.swift / TerminalLink.swift / TerminalLinkMenu.swift # ⌘+点击链接
 │   ├── ClipboardConfirmation.swift # 剪贴板/OSC 52 确认框
+│   ├── SurfaceMirror.swift  #   内核变更流（mirror patch）：输出/resize/resync/快照；Ghostty.version、snapshotFormat
+│   ├── RemoteInput.swift    #   手机来的按键/文字/粘贴，走与真实键盘相同的内核路径
 │   └── TerminalTheme.swift  #   内置主题目录（bg/fg/16 色 palette）
 ├── Tabs/
 │   ├── TabModel.swift       #   TerminalTab / TabGroup / TabManager
@@ -57,7 +59,7 @@ Sources/Pigeon/
 │       └── IconPicker.swift #   图标网格选择器
 ├── Settings/                # 设置窗口，一 Tab 一文件
 │   ├── SettingsView.swift / GeneralSettingsTab / AppearanceSettingsTab
-│   ├── TerminalSettingsTab / AgentSettingsTab / AdvancedSettingsTab
+│   ├── TerminalSettingsTab / AgentSettingsTab / MobileSettingsTab（iPhone）/ AdvancedSettingsTab
 │   └── APIKeyField / ActivityHooksSection / DecisionModelSection / RemoteControlSection # Agent tab 的分区
 ├── Agent/
 │   ├── AgentServer.swift (+Hooks) # /ask、/confirm（+ /activity、/permission）
@@ -80,22 +82,38 @@ Sources/Pigeon/
 │   ├── InteractiveRequests.swift # AskUserQuestion / ExitPlanMode 的解析与作答（QuestionForm、PlanReview）
 │   ├── VisibleText.swift    #   给审批者看的文本：控制/格式字符可见化
 │   └── HookReport.swift     #   /activity 负载解析
+├── Mirror/
+│   └── TerminalBroadcast.swift # 一个 tab 的内核变更流扇出给多个观看者（各自队列 + 各自快照）
+├── Mobile/                  # iPhone 链路（见"手机端"）
+│   ├── MobileService.swift  #   NWListener + Bonjour、配对码、握手准入、开关
+│   ├── MobileLink.swift     #   一台手机的连接：按 tab 的帧流、流控窗口、断线续传
+│   ├── MobileIdentity.swift #   Mac 的 X25519 身份与已配对设备（0600 文件）
+│   ├── MobileTabFeed.swift  #   推给手机的 tab 列表（变化驱动）
+│   └── LocalAddresses.swift #   配对码里的局域网地址提示
 ├── Automation/
 │   ├── DriverServer.swift   #   调试驱动服务（localhost HTTP；只编进 Debug，dev 版 + PIGEON_DRIVER_PORT 才开启）
-│   └── DriverServer+{Links,Remote,Titles,Git,Keys,Pointer}.swift # 按功能拆出的路由（头注释即协议说明）
+│   └── DriverServer+{Links,Remote,Titles,Git,Keys,Pointer,Mirror,Mobile}.swift # 按功能拆出的路由（头注释即协议说明）
 ├── Resources/OpenMoji/      # 56 个图标 PNG
 ├── Assets.xcassets          # AppIcon
 └── Info.plist
 
 patches/                     # 对 vendor/ghostty 的本地补丁（setup.sh 按文件名顺序自动应用，已应用的跳过）
+├── ghostty-grid-origin.patch        # 导出 ghostty_surface_grid_origin：真实左/上 padding（point），搜索高亮用
+├── ghostty-mirror.patch             # 导出 ghostty_surface_mirror_set/_snapshot：按序的变更流 + 在流中精确位置切的快照
 ├── ghostty-screen-point-clamp.patch # SCREEN 空间 y 不钳到视口（搜索 scrollback 寻址）
-└── ghostty-grid-origin.patch        # 导出 ghostty_surface_grid_origin：真实左/上 padding（point），搜索高亮用
+└── ghostty-snapshot-page-capacity.patch # 快照记下页的行容量（record tag 11），恢复出的副本与终端同时裁剪 scrollback
+Packages/
+├── PigeonLink/              # 手机链路协议（Noise、消息、编解码、传输），Mac app 与 iPhone app 共用；`swift test` 有单测
+└── PigeonKit/               # 依赖 libghostty-vt 的部分：PigeonReplica（手机端的终端副本）+ 测试替身
+    ├── CheckSupport / mirror-check   # mirror-e2e 的副本：跟随 driver /mirror，与新快照逐格比对
+    └── link-check                    # mobile-e2e 的替身手机：真 TCP + 真 Noise 通道
 scripts/toolchain.env        # GHOSTTY_TAG / ZIG_VERSION / zig 校验和的唯一出处
 tests/unit/                  # scripts/unit-tests 的单测（只编 Foundation 源文件，临时 home）
 vendor/                      # 全部 gitignore，由 scripts/setup.sh 重建
 ├── ghostty/                 # Ghostty 源码，固定 tag（toolchain.env，当前 v1.4.0）+ patches/
 │   ├── macos/GhosttyKit.xcframework   # zig 构建产物（静态库 + 头文件）
 │   └── zig-pkg/<hash>/        # zig 依赖源码（fetch-ghostty-deps.sh 灌入）
+├── ghostty-vt-out/          # scripts/build-ghostty-vt.sh：libghostty-vt xcframework（iOS/模拟器/macOS），给 PigeonKit 用
 ├── zig-cache/               # zig 全局缓存目录（ZIG_GLOBAL_CACHE_DIR）
 └── downloads/               # curl/git 下载的依赖原始文件
 ```
@@ -153,7 +171,7 @@ scripts/release.sh --no-notarize                                # 只签名，�
 
 CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch` 是不发布的干跑，产物进 run artifacts）跑的是同一个 `release.sh`，凭据来自 secrets（2026-09-07 已全部设好）：`MACOS_CERTIFICATE_P12`/`MACOS_CERTIFICATE_PASSWORD`（Developer ID 身份导出的 .p12，base64；`scripts/export-signing-identity.swift` 从钥匙串单独导出这一个身份——`security export` 做不到只导一个）、`APPLE_NOTARY_KEY_P8`/`APPLE_NOTARY_KEY_ID`/`APPLE_NOTARY_ISSUER`（App Store Connect API key "Pigeon Notarization"）、`SPARKLE_ED_PRIVATE_KEY`。任一缺失即失败——不再退回 ad-hoc 签名发布。所有这些凭据的原件都在 1Password Private vault（"Pigeon Notarization (App Store Connect API Key)"、"Pigeon Developer ID Application (signing identity p12)"），.p8 只能从 Apple 下载一次，丢了要重新生成 key。
 
-日常 CI（`.github/workflows/ci.yml`）：push 到 main 和每个 PR 都跑 setup.sh → Debug 不签名编译（`CODE_SIGNING_ALLOWED=NO`，runner 上没有 "Pigeon Dev" 身份）→ `scripts/unit-tests`；`vendor/` 按 toolchain.env/patches/构建脚本的哈希缓存。eval 和 e2e 要 GUI 实例，只在本地跑。安装钉死 zig 的步骤是两个 workflow 共用的 composite action `.github/actions/toolchain`。
+日常 CI（`.github/workflows/ci.yml`）：push 到 main 和每个 PR 都跑 setup.sh → Debug 不签名编译（`CODE_SIGNING_ALLOWED=NO`，runner 上没有 "Pigeon Dev" 身份）→ `scripts/unit-tests` → `swift test --package-path Packages/PigeonLink`（链路协议单测，不需要 libghostty-vt）；`vendor/` 按 toolchain.env/patches/构建脚本的哈希缓存。eval 和 e2e 要 GUI 实例，只在本地跑。安装钉死 zig 的步骤是两个 workflow 共用的 composite action `.github/actions/toolchain`。
 
 要点（都踩过或对着公证要求核过，别改回去）：
 - **entitlements 按配置分两份**：`Pigeon.entitlements`（Release）= Ghostty 那套 TCC 代理项（apple-events/camera/mic/通讯录/日历/定位/照片——终端是子进程的"责任进程"，hardened runtime 下没声明就直接拒绝），配套的 NS*UsageDescription 在 project.yml。`PigeonDebug.entitlements` 多一条 `cs.disable-library-validation`：自签证书没有 Team ID，Xcode 的 debug dylib 拆分（`Pigeon.debug.dylib`）会因 "different Team IDs" 加载失败、启动即崩。Release 绝不加这条。
@@ -210,9 +228,25 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
 
 已知改进点：语言一致性 eval 需要 LLM judge；确认应答目前只有 y/N 两态（没有"本次会话总是允许"）；`intent` 缺失时确认文案回落到 "Run: <argv>"（英文）；AI 标题的时间阈值不可配置（标题模型可选，但跟随 agent 的 Provider）。
 
+## 手机端（iPhone 镜像，`mobile` 分支）
+
+手机**不跑终端模拟器**，它控制 Mac 上的：手机上的终端是 Mac 终端的实时副本，双向——手机打的字 Mac 立刻显示，反之亦然。屏幕尺寸以 Mac 的网格为准，手机缩放/平移。连接路径（用户定）：局域网 → 自建 Cloudflare Durable Object 中继 → 打洞直连；目前只有局域网。
+
+- **镜像原理**（`patches/ghostty-mirror.patch` + `Ghostty/SurfaceMirror.swift`）：内核导出按序的变更流——它解析的每个 pty 字节、每次 resize、不经 pty 的变化发 `resync`（配置改颜色、清屏、reset），以及在流中**精确位置**切出的完整快照（Ghostty 自己的 snapshot 格式）。副本恢复快照再依次应用之后的事件，就与终端完全一致。手机端的副本跑的是**同一个** VT 内核（libghostty-vt，`scripts/build-ghostty-vt.sh` → `vendor/ghostty-vt-out`），两边解析逐字节一致——这就是不自己写 VT 解析器的原因；握手时版本（`Ghostty.version`）或快照格式不一致直接拒绝。回调在内核线程、持终端锁时调用：只许拷贝后返回，绝不等任何可能需要终端的东西。
+- **扇出**（`Mirror/TerminalBroadcast`）：每个观看者各自的有界队列（`queueBudget` 8 MiB）和各自的快照；落后超过预算就退回"需要快照"，**终端永远不等手机**；反复落后的观看者快照间隔拉开（洪水下手机每几秒跳一屏，而不是 Mac 不停地编码 scrollback）。合并排队输出是线性的（一次 drain 合成一个 Data）。
+- ⚠️ `patches/ghostty-snapshot-page-capacity.patch`：上游快照的 PAGE 头把"已用行数"当容量写，恢复出的最后一页恰好是满的——到 scrollback 上限时副本比终端早一页裁剪，两边的历史从此对不上（mirror-e2e 的 scrollback 上限用例就是查这个）。补丁加了可选记录 tag 11 `page_row_capacity`；没有这个补丁的解码器会把它当未知记录跳过、照样能解码，但到上限时又会分叉——所以格式"兼容"不等于副本正确。
+- **内核版本带补丁指纹**：`scripts/toolchain.env` 的 `ghostty_kernel_version` = tag + 所有 `patches/*.patch` 的哈希（`1.4.0+pigeon.<12 hex>`），build-ghostty.sh（`-Dversion-string`）与 build-ghostty-vt.sh（`-Dlib-version-string`）都用它构建；Mac 报 `Ghostty.version`（ghostty_info），手机报 `ReplicaTerminal.kernelVersion`（vt build info），握手不相等就拒绝。所以改了任何补丁，**两个内核都要重建**（否则 dev 实例会拒绝手机）。⚠️ 别退回只比 tag：上面那个 bug 就是同 tag、不同补丁的两个内核。
+- **链路协议**（`Packages/PigeonLink`，Mac 和手机共用）：Noise（CryptoKit 实现，有标准测试向量）——已配对用 IK，配对用 IKpsk2（二维码里的一次性 secret 作 psk），模式字节绑进 prologue。消息：Hello/Welcome（版本、`Hello.resume` 续传）、Control（JSON，`t` 判别：ready/attach/detach/ack/resync/text/paste/key/select/tabs/detached/error）、StreamFrame（二进制，每流 seq：snapshot/output/resize/closed）；记录 LZFSE 压缩，TCP 上 u16 BE 分帧。⚠️ 解压一步既不产出也不消耗即视为错误（损坏输入曾能让解压器死循环）。
+- **Mac 服务**（`Mobile/`，设置 → iPhone，**默认关**）：NWListener 监听全部接口 + Bonjour `_pigeon._tcp`（TXT `id`=macID=Mac 公钥 SHA-256 前 16 字节，`v`=协议版本）；端口存 UserDefaults `mobilePort` 尽量复用（Bonjour 用不了时手机按上次地址找）。它面向网络，所以**与 DriverServer/AgentServer/ControlServer 毫无共享**、自带端到端鉴权——别复用或放宽那三个。准入：未知公钥**不回任何东西**；配对码（`pigeon://pair?v&k&s&n&lan&relay`，二维码）一次性、10 分钟或关掉面板即失效，拍到它的人在失效前都能配对；**设备只在第一条解密成功的消息（`.ready`）之后才登记**（握手过了但不是真持有 secret 的不会留下设备）；握手 10 s 期限；关开关会关掉进行中的握手（generation 计数，否则关闭期间握手的连接能混进来）。Mac 身份与设备列表在 `<config dir>/mobile/{identity,devices}.json`（0600 文件、0700 目录、临时文件 + rename，读不了拒绝写）——**不进 Keychain**（同 credentials.json 的理由）；手机端 Keychain 可以用。取消配对立即切断该设备的活连接。
+- **每台手机的连接**（`MobileLink`）：每个 attach 的 tab 一条流；流控是每流 1 MiB 在途窗口（发出未 ack），超了就停止从订阅取帧，由 broadcast 把它退回快照——不在这里堆帧；输出按 128 KiB 切块。断线后流保留 120 s，重连带 `Hello.resume` 从最后应用的帧继续，不重下 scrollback；resync 复用序号（不留空洞）。锁：状态在 `lock` 下，绝不持锁调内核或 await；内核线程来的 wake 只拿 `wakeLock`（读个指针），所以忙碌的 `lock` 永远卡不住终端。tab 列表由变化信号推送（`TabManager.registryChanged`、`AgentSessions.changes`、tab/group/manager 的 objectWillChange、surface 的 title/pwd、AppSettings），0.15 s 合并，不轮询。
+- **手机输入**（`Ghostty/RemoteInput.swift`）：按键用 macOS 虚拟键码走 `ghostty_surface_key`，内核按终端当前模式编码（Kitty 键盘协议、应用光标键…）与真键盘完全一样；打字走输入法提交文字的路径（`\n`→Enter、`\t`→Tab，其余控制字符丢掉）；粘贴走粘贴路径，先把 CR/CRLF 归一成 `\n`，再**拒绝** C0（`\n`/`\t` 除外）、DEL、C1 并回 `.error`（`\e[201~` 能提前结束 bracketed paste）。**⌘ 一律拒绝**（Mac 上 ⌘ 组合是 app 快捷键，⌘W 会关 tab）。Alt=Meta：用 `ghostty_surface_key_translation_mods` 报告为 Alt 的那侧 Option 发；两侧都不是 Alt（`macos-option-as-alt` 关）就退回"先发 Esc 再发键"。已知限制：Kitty 键盘协议下这个退回发的是 Esc + 键而不是带 alt 修饰的编码。
+- ⚠️ project.yml **不声明 `NSBonjourServices`**：Pigeon 是终端里所有程序的"责任进程"，声明了会限制它们的 Bonjour 浏览；`NSLocalNetworkUsageDescription` 已有。
+- 构建：`PigeonLink` 是独立 SwiftPM 包，Mac app 只依赖它，**不需要为 iOS 构建任何东西**（没有 `vendor/ghostty-vt-out` 也能编 app）；`PigeonKit`（依赖 ghostty-vt xcframework）只给手机 app 和测试替身用。
+- 测试：`bun scripts/mirror-e2e.ts`（driver `/mirror/*` 直接订阅，无网络无加密，只测内核流和快照格式）、`bun scripts/mobile-e2e.ts`（替身手机 `link-check` 走真 TCP + 真 Noise；driver `/mobile/{state,enable,pair,pair/end,unpair}`，会临时打开 iPhone 开关、结束时恢复并取消替身的配对），都需要 dev 实例和 `vendor/ghostty-vt-out`；`swift test --package-path Packages/PigeonLink`。⚠️ SwiftPM 不跟踪 binaryTarget 库的变化：重建 vt 之后 `swift build` 仍说 up to date、继续用链接着旧内核的工具——两个 e2e 都经 `scripts/pigeonkit-build.ts` 构建，它先删掉比库旧的产物（已踩过：针对内核修复写的用例在没修的内核上也"通过"）。iPhone app 的 Xcode 构建同理要防。
+
 ## 自动化测试（驱动服务）
 
-**改 UI/交互后必须用驱动服务自测**，不要靠 AppleScript 或肉眼。app 内置一个 localhost HTTP 驱动（`Automation/DriverServer.swift` + 按功能拆出的 `DriverServer+{Links,Remote,Titles,Git,Keys,Pointer}.swift`；这六个文件的头注释即该组路由的协议，主文件的协议注释缺约 20 条路由，以 `switch` 为准），**Release 根本不编译它**（project.yml：Release 的 `EXCLUDED_SOURCE_FILE_NAMES: DriverServer*.swift`，Debug 定义 `PIGEON_DRIVER` 条件，AppDelegate 的启动调用包在 `#if PIGEON_DRIVER` 里——这是"不用 #if DEBUG"约定的唯一例外：要的是二进制里没有这段代码，不是运行时行为），运行时还要 `AppVariant.isDev` 且设了 `PIGEON_DRIVER_PORT` 才启动，只绑 127.0.0.1。新加的 driver 路由文件要命名为 `DriverServer+*.swift`，否则会被编进 Release。⚠️ 驱动能往终端打字、还会经 `/agent/info` 交出 agent token，所以和 AgentServer 一样（只是不要 token）：**Host 必须精确是 `127.0.0.1:<port>`/`localhost:<port>`、不能带 Origin 头**，否则拒绝——网页可以不经预检跨域 POST text/plain，DNS rebinding 还能让它同源（curl、pigeonctl、eval harness 天然满足）。启动会等 listener 真正 ready 才报 listening（NWListener 的 bind 冲突只在 state 回调里报，否则 pigeonctl 可能在跟另一个实例说话）。`scripts/pigeonctl` 是包装——**Bun 脚本**（命令集不变；参数作为 JSON 值发送，名字/文本里有引号反斜杠也原样到达；驱动报错时打印错误信息并 exit 1；只按可执行文件路径找/停 dev 实例，绝不按名字；`scripts/pigeonctl` 不带参数打印完整用法）：
+**改 UI/交互后必须用驱动服务自测**，不要靠 AppleScript 或肉眼。app 内置一个 localhost HTTP 驱动（`Automation/DriverServer.swift` + 按功能拆出的 `DriverServer+{Links,Remote,Titles,Git,Keys,Pointer,Mirror,Mobile}.swift`；这些文件的头注释即该组路由的协议，主文件的协议注释缺约 20 条路由，以 `switch` 为准），**Release 根本不编译它**（project.yml：Release 的 `EXCLUDED_SOURCE_FILE_NAMES: DriverServer*.swift`，Debug 定义 `PIGEON_DRIVER` 条件，AppDelegate 的启动调用包在 `#if PIGEON_DRIVER` 里——这是"不用 #if DEBUG"约定的唯一例外：要的是二进制里没有这段代码，不是运行时行为），运行时还要 `AppVariant.isDev` 且设了 `PIGEON_DRIVER_PORT` 才启动，只绑 127.0.0.1。新加的 driver 路由文件要命名为 `DriverServer+*.swift`，否则会被编进 Release。⚠️ 驱动能往终端打字、还会经 `/agent/info` 交出 agent token，所以和 AgentServer 一样（只是不要 token）：**Host 必须精确是 `127.0.0.1:<port>`/`localhost:<port>`、不能带 Origin 头**，否则拒绝——网页可以不经预检跨域 POST text/plain，DNS rebinding 还能让它同源（curl、pigeonctl、eval harness 天然满足）。启动会等 listener 真正 ready 才报 listening（NWListener 的 bind 冲突只在 state 回调里报，否则 pigeonctl 可能在跟另一个实例说话）。`scripts/pigeonctl` 是包装——**Bun 脚本**（命令集不变；参数作为 JSON 值发送，名字/文本里有引号反斜杠也原样到达；驱动报错时打印错误信息并 exit 1；只按可执行文件路径找/停 dev 实例，绝不按名字；`scripts/pigeonctl` 不带参数打印完整用法）：
 
 ```sh
 scripts/pigeonctl launch          # 启动 dev 实例（open --env 传驱动端口；只管 dev，不碰生产版）
@@ -249,6 +283,9 @@ bun scripts/remote-e2e.ts   # 远程控制（见上）
 bun scripts/zsh-integration-test.ts  # agent 入口的 zsh 侧：PTY 里的真实交互 zsh + 假 AgentServer，不需要 app
 bun scripts/approval-ui-e2e.ts      # 审批横幅的卡片按人的方式操作：点选项、在 Other 里打字（重绘时不丢焦点、之后还给终端）、Submit/计划/拒绝
 bun scripts/shortcuts-e2e.ts        # 终端聚焦时各快捷键归谁（/input/shortcut）：⌘F/⌘G/⌘B 走菜单，⌘K/⌘J/⌘L 由视图打开，⌘T 走内核绑定
+bun scripts/mirror-e2e.ts           # 镜像保真：副本（libghostty-vt）= 新快照，含宽字符/超链接/scrollback 上限裁剪/备用屏/reflow/中途加入/配置重载
+bun scripts/mobile-e2e.ts           # iPhone 链路：替身手机 link-check 走真 TCP + Noise，配对/tab 列表/输入/流控/续传/取消配对
+/usr/bin/swift test --package-path Packages/PigeonLink   # 链路协议单测（Noise 向量、编解码、损坏输入）
 scripts/eval                # agent eval（见 Agent 节与 evals/README.md）
 ```
 
@@ -284,11 +321,11 @@ Git 面板路由（`DriverServer+Git.swift`）：面板的行和按钮 driver �
 - 关窗确认只显示一句话，不列出具体在跑的进程名（Ghostty 会列）
 - WindowGroup 场景恢复会还原上次的窗口数量，但每个窗口都是全新 shell（不恢复 cwd/tab 布局）
 
-已有设置界面（⌘, 打开，SwiftUI Settings scene 分五个 Tab）：General（标签风格、按目录自动分组开关、AI tab titles 开关、图标分类，`AppSettings`）、Appearance（系统/亮/暗、主题色）、Terminal（内核 GUI 设置：字体=系统等宽字体枚举 Picker、字号滑杆、9 个内置主题卡片（One Dark/GitHub/Solarized/Dracula/Nord/Tokyo Night/Monokai，写完整 16 色 palette）、Match system appearance 开关=亮/暗各选一个主题跟随系统外观自动切换（AppDelegate KVO `NSApp.effectiveAppearance` → 重写托管块+热重载，同时 `ghostty_app/surface_set_color_scheme` 上报内核供 OSC 查询；surface 级观察在 SurfaceView init）、光标、不透明度；`KernelSettings` 写进配置文件末尾的 pigeon-settings 托管块并热重载，块外内容留给手改且被托管块覆盖。⚠️ **只在真实变更时写**：写入由 `KernelSettings` 自己的 `didSet` 触发（值真的变了才写），恢复值期间（init 读默认值、从配置读回时，`isRestoring`）不写；打开设置页（appear 时从配置重新读值，driver `/kernel/load` 同路径）绝不重写配置。别改回视图 `onChange` 驱动写入：读回本身会触发 onChange，把手写在块上方的值（如 `font-size = 17`）钉进托管块，之后每次手改都被它静默覆盖。配置读不了时拒绝写入、Terminal 页红字显示错误（GET `/kernel` 带 `writeError`）——以前 `?? ""` 会把用户配置覆盖成只剩托管块；写入走 `UserFiles`，符号链接配置保持是链接（改目标文件）、保留权限位）、Agent（AI Provider 管理：顶部 Picker 选 Provider（选中即默认），下方只显示选中者的配置——内置 Anthropic/OpenAI/DeepSeek/OpenRouter + 自定义 Provider（URL+模型+key），模型列表不硬编码——key 填好后自动从 /models 端点拉取（改 key/URL 防抖重拉，手动刷新保留），拉到的列表持久化当缓存，API key 每个 Provider 单独存 `~/.config/pigeon/credentials.json`，`AgentSettings`。API key 输入框是 `APIKeyField`：停止输入 0.6 s 后保存（或回车、离开该分区、退出时立即保存），从存储回填不算写入，只有真正改变了存储的保存才触发模型重拉。模型拉取：新请求取代旧请求，结果应用到**响应到达时**的 Provider（不整结构写回，期间改的名字/URL/模型不会被覆盖），base URL 已变就丢弃结果；决策模型的拉取同样丢弃 key 已不是当前存储值的结果。⚠️ credentials.json 读不了/解析不了时**拒绝写入**（`CredentialsStore.load()` 区分"还没有文件"=空 与"读不了"=throw），在 key 输入框下红字显示 `credentialsError`（driver `/agent/provider` 响应也带）——以前会当成空文件，下一次保存只剩一个 key、其他 Provider 的 key 全丢；保存是 0600 的 UUID 临时文件 + rename(2) 原子替换）、Advanced（配置文件路径/打开/重载）。程序化打开设置窗口必须走 SwiftUI openSettings 环境动作（`SettingsOpener` 桥接 + `.pigeonOpenSettings` 通知，经 `Ghostty.App.openSettingsWindow` 发出，请求带 id、第一个看到的 opener 认领——每个窗口都有一个 opener，不认领的话 N 个窗口就开 N 次；与 NewWindowBridge 同一套）—— showSettingsWindow: 等老 selector 在 macOS 26 上已失效；cmd+, 在 performKeyEquivalent 里明确不给 ghostty（它默认绑成 open_config）。
+已有设置界面（⌘, 打开，SwiftUI Settings scene 分六个 Tab，iPhone 页见"手机端"）：General（标签风格、按目录自动分组开关、AI tab titles 开关、图标分类，`AppSettings`）、Appearance（系统/亮/暗、主题色）、Terminal（内核 GUI 设置：字体=系统等宽字体枚举 Picker、字号滑杆、9 个内置主题卡片（One Dark/GitHub/Solarized/Dracula/Nord/Tokyo Night/Monokai，写完整 16 色 palette）、Match system appearance 开关=亮/暗各选一个主题跟随系统外观自动切换（AppDelegate KVO `NSApp.effectiveAppearance` → 重写托管块+热重载，同时 `ghostty_app/surface_set_color_scheme` 上报内核供 OSC 查询；surface 级观察在 SurfaceView init）、光标、不透明度；`KernelSettings` 写进配置文件末尾的 pigeon-settings 托管块并热重载，块外内容留给手改且被托管块覆盖。⚠️ **只在真实变更时写**：写入由 `KernelSettings` 自己的 `didSet` 触发（值真的变了才写），恢复值期间（init 读默认值、从配置读回时，`isRestoring`）不写；打开设置页（appear 时从配置重新读值，driver `/kernel/load` 同路径）绝不重写配置。别改回视图 `onChange` 驱动写入：读回本身会触发 onChange，把手写在块上方的值（如 `font-size = 17`）钉进托管块，之后每次手改都被它静默覆盖。配置读不了时拒绝写入、Terminal 页红字显示错误（GET `/kernel` 带 `writeError`）——以前 `?? ""` 会把用户配置覆盖成只剩托管块；写入走 `UserFiles`，符号链接配置保持是链接（改目标文件）、保留权限位）、Agent（AI Provider 管理：顶部 Picker 选 Provider（选中即默认），下方只显示选中者的配置——内置 Anthropic/OpenAI/DeepSeek/OpenRouter + 自定义 Provider（URL+模型+key），模型列表不硬编码——key 填好后自动从 /models 端点拉取（改 key/URL 防抖重拉，手动刷新保留），拉到的列表持久化当缓存，API key 每个 Provider 单独存 `~/.config/pigeon/credentials.json`，`AgentSettings`。API key 输入框是 `APIKeyField`：停止输入 0.6 s 后保存（或回车、离开该分区、退出时立即保存），从存储回填不算写入，只有真正改变了存储的保存才触发模型重拉。模型拉取：新请求取代旧请求，结果应用到**响应到达时**的 Provider（不整结构写回，期间改的名字/URL/模型不会被覆盖），base URL 已变就丢弃结果；决策模型的拉取同样丢弃 key 已不是当前存储值的结果。⚠️ credentials.json 读不了/解析不了时**拒绝写入**（`CredentialsStore.load()` 区分"还没有文件"=空 与"读不了"=throw），在 key 输入框下红字显示 `credentialsError`（driver `/agent/provider` 响应也带）——以前会当成空文件，下一次保存只剩一个 key、其他 Provider 的 key 全丢；保存是 0600 的 UUID 临时文件 + rename(2) 原子替换）、Advanced（配置文件路径/打开/重载）。程序化打开设置窗口必须走 SwiftUI openSettings 环境动作（`SettingsOpener` 桥接 + `.pigeonOpenSettings` 通知，经 `Ghostty.App.openSettingsWindow` 发出，请求带 id、第一个看到的 opener 认领——每个窗口都有一个 opener，不认领的话 N 个窗口就开 N 次；与 NewWindowBridge 同一套）—— showSettingsWindow: 等老 selector 在 macOS 26 上已失效；cmd+, 在 performKeyEquivalent 里明确不给 ghostty（它默认绑成 open_config）。
 
 **多窗口**（已实现）：`WindowGroup(id:"main")`，每窗口一个 `TabManager` 实例（`TerminalWorkspace` 的 @StateObject），静态弱引用 registry（`TabManager.all` / `forKeyWindow` / `manager(owning:)`）。ghostty action 通知广播给所有 manager，各自按"surface 归属"过滤（menu 的 nil-object 请求由 key window 的 manager 接）；`forKeyWindow` 在 app 未激活时（driver 的 curl 请求）回退 `NSApp.orderedWindows` 前后顺序。新窗口：⌘N 菜单直接 openWindow；ghostty NEW_WINDOW action → `.pigeonNewWindow` 通知（带 UUID）→ 每窗口一个 NewWindowBridge，静态 claim 集合保证只开一个。`WindowBridge` 的 attach 必须走 NSView 子类的 `viewDidMoveToWindow`（makeNSView 里 async 抓 window 对新开窗口不可靠，会漏装 delegate）。`WindowBridge` 持有 manager 但**不观察**它（coordinator 自己跟 `$selectedTabID`），只在窗口变化时重新订阅（观察 manager 会让任何 tab 的任何变化都重建订阅）；delegate 代理仍在每次 update 时复查。侧边栏状态 `WorkspaceState` 每窗口一份，持久化键共享（后写胜出）。
 
-路线图（用户随时会调整）：Agent 打磨 → splits。
+路线图（用户随时会调整）：手机端（`mobile` 分支：Mac 侧服务已完成；下一步 iPhone app → Cloudflare Durable Object 中继 → 打洞直连）→ Agent 打磨 → splits。
 
 ## 约定
 
@@ -297,5 +334,5 @@ Git 面板路由（`DriverServer+Git.swift`）：面板的行和按钮 driver �
 - 与 libghostty 的一切交互收敛在 `Sources/Pigeon/Ghostty/` 里，UI 层不直接碰 C API。
 - 参考实现永远看 `vendor/ghostty/macos/Sources/Ghostty/`（Ghostty 官方 Swift 封装，功能齐全）；Pigeon 的封装是它的精简版，补功能时先读它怎么做。
 - C 字符串生命周期：`ghostty_input_key_s.text` 等指针字段只在 `withCString` 闭包内有效，不要存。
-- 升级 Ghostty：改 `scripts/toolchain.env` 里的 `GHOSTTY_TAG`（新 tag 要求的 zig 变了就一并改 `ZIG_VERSION` 与 `ZIG_MACOS_ARM64_SHA256`），重跑 fetch + build，然后对着 `include/ghostty.h` 的 diff 修编译错误；确认 `patches/` 下的两个补丁（screen-point-clamp、grid-origin）都还能干净应用。
+- 升级 Ghostty：改 `scripts/toolchain.env` 里的 `GHOSTTY_TAG`（新 tag 要求的 zig 变了就一并改 `ZIG_VERSION` 与 `ZIG_MACOS_ARM64_SHA256`），重跑 fetch + build，然后对着 `include/ghostty.h` 的 diff 修编译错误；确认 `patches/` 下的四个补丁（grid-origin、mirror、screen-point-clamp、snapshot-page-capacity）都还能干净应用；snapshot 格式的 golden 测试（`src/terminal/snapshot/testdata`）要过，再重跑 `scripts/build-ghostty-vt.sh` 与 mirror-e2e/mobile-e2e——手机和 Mac 必须是同一个内核版本（握手会拒绝不一致的）。
 - `font-family` 是可重复键（回退链）：GUI 切换字体要先写 `font-family = `（空值重置列表）再写新值，否则只是追加 fallback 永远不生效；这类键也无法用 ghostty_config_get 读回，GUI 状态存 UserDefaults。
