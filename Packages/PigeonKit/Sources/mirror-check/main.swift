@@ -13,6 +13,10 @@ import PigeonReplica
 //   text     the replica's plain text (all of it): {"text"}
 //   screen [N]  the viewport as the phone draws it, N rows of overscan (ReplicaScreen, from the
 //            render state): {"text", "cols", "rows", "cursor"?, ...}
+//   reflow C [N]  the screen rewrapped to C columns (the phone's reading
+//            view), N rows of overscan: {"text", "lines", "rows", "cursor"?,
+//            "sourceLines", "alternateScreen"}; "lines" are the logical
+//            lines, which must equal "sourceLines"
 //   slow N   poll only every N seconds (a phone on a slow link), 0 = normal
 //   quit
 //
@@ -102,6 +106,28 @@ do {
                                          "scrollTotal": frame.scrollbar.total, "atBottom": frame.scrollbar.atBottom,
                                          "rowsAbove": frame.rowsAbove, "captured": frame.rows.count]
             if let cursor = frame.cursor { result["cursor"] = [cursor.x, cursor.y] }
+            emit(result)
+        case let command where command.hasPrefix("reflow "):
+            let parts = command.split(separator: " ").compactMap { Int($0) }
+            guard let columns = parts.first else {
+                emit(["ok": false, "error": "reflow <columns> [overscan]"])
+                continue
+            }
+            lock.lock()
+            screen.overscanAbove = parts.count > 1 ? parts[1] : 0
+            if let replica = follower.replica { screen.update(from: replica) }
+            let source = screen.frame
+            lock.unlock()
+            let reflowed = source.reflowed(toColumns: columns).frame
+            let text = reflowed.rows.map { row -> String in
+                var line = ""
+                for cell in row where cell.width != 0 { line += cell.text.isEmpty ? " " : cell.text }
+                while line.last == " " { line.removeLast() }
+                return line
+            }.joined(separator: "\n")
+            var result: [String: Any] = ["text": text, "lines": reflowed.logicalLines, "sourceLines": source.logicalLines,
+                                         "rows": reflowed.rows.count, "alternateScreen": source.alternateScreen]
+            if let cursor = reflowed.cursor { result["cursor"] = [cursor.x, cursor.y] }
             emit(result)
         case let command where command.hasPrefix("slow "):
             let seconds = Double(command.dropFirst(5)) ?? 0
