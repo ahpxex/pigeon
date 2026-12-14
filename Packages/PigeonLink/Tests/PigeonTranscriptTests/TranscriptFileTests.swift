@@ -194,7 +194,9 @@ final class TranscriptFileTests: XCTestCase {
     /// `base`, it goes on from that thread's first `end` bytes.
     @discardableResult
     private func rollout(_ root: URL, day: String, thread: String?, texts: [String],
-                         base: (thread: String, end: Int)? = nil) throws -> (url: URL, ends: [Int]) {
+                         base: (thread: String, end: Int)? = nil, session: String? = nil,
+                         meta extra: [String: Any] = [:]) throws -> (url: URL, ends: [Int]) {
+        let codexSession = session ?? self.codexSession
         let folder = root.appendingPathComponent(day)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "rollout-\(day.replacingOccurrences(of: "/", with: "-"))T10-00-00-\(codexSession)"
@@ -202,6 +204,7 @@ final class TranscriptFileTests: XCTestCase {
         var meta: [String: Any] = ["id": codexSession, "session_id": codexSession, "history_mode": "paginated",
                                    "base_instructions": ["text": String(repeating: "i", count: 3000)]]
         if let base { meta["history_base"] = ["thread_id": base.thread, "end_byte_offset": base.end] }
+        meta.merge(extra) { $1 }
         var lines = [String(decoding: try JSONSerialization.data(withJSONObject: ["type": "session_meta", "payload": meta]), as: UTF8.self)]
         var ends: [Int] = []
         var f = CodexFixture()
@@ -219,8 +222,9 @@ final class TranscriptFileTests: XCTestCase {
         return (url, ends)
     }
 
-    private func followCodex(_ url: URL, root: URL, initialBytes: off_t = 8 << 20) throws -> (TranscriptFile, Reports) {
-        let source = try XCTUnwrap(TranscriptLocation.validated(path: url.path, sessionID: codexSession,
+    private func followCodex(_ url: URL, root: URL, initialBytes: off_t = 8 << 20,
+                             session: String? = nil) throws -> (TranscriptFile, Reports) {
+        let source = try XCTUnwrap(TranscriptLocation.validated(path: url.path, sessionID: session ?? codexSession,
                                                                 format: .codex, root: root))
         let reports = Reports()
         let file = TranscriptFile(url: source.url, initialBytes: initialBytes, reader: source.format.makeReader,
@@ -283,6 +287,72 @@ final class TranscriptFileTests: XCTestCase {
         // Shorter than the part said to be kept.
         let short = try rollout(root, day: "2026/12/12", thread: nil, texts: ["s"])
         try check((codexSession, short.ends[0] + 10_000))
+    }
+
+    /// `codex fork`: a new session whose history is part of the forked
+    /// session's rollout.
+    func testCodexForkReadsTheForkedSessionsHistory() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let parent = try rollout(root, day: "2026/12/12", thread: nil, texts: ["p1", "p2"])
+        let child = "019b2000-0000-7000-8000-0000000000f1"
+        let fork = try rollout(root, day: "2026/12/14", thread: nil, texts: ["f1"], base: (codexSession, parent.ends[0]),
+                               session: child, meta: ["forked_from_id": codexSession])
+        let (file, reports) = try followCodex(fork.url, root: root, session: child)
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        XCTAssertEqual(reports.latest?.kinds, ["prompt:p1", "prompt:f1"])
+        XCTAssertEqual(reports.latest?.hasOlder, false)
+    }
+
+    /// A rollout whose session_meta names another session than its file
+    /// name isn't followed back.
+    func testCodexRolloutClaimingAnotherSessionIsNotFollowedBack() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let other = "019b2000-0000-7000-8000-0000000000f2"
+        let parent = try rollout(root, day: "2026/12/12", thread: nil, texts: ["theirs"], session: other)
+        let head = try rollout(root, day: "2026/12/14", thread: "019b2000-0000-7000-8000-0000000000f3", texts: ["mine"],
+                               base: (other, parent.ends[0]), meta: ["id": other, "forked_from_id": other])
+        let (file, reports) = try followCodex(head.url, root: root)
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        XCTAssertEqual(reports.latest?.kinds, ["prompt:mine"])
+        XCTAssertEqual(reports.latest?.hasOlder, true)
+    }
+
+    /// Opened while Codex was still writing the first line: the history
+    /// it names is read once the line is complete.
+    func testCodexHistoryIsReadOnceTheFirstLineIsComplete() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let first = try rollout(root, day: "2026/12/12", thread: nil, texts: ["kept", "rewound"])
+        let full = try rollout(root, day: "2026/12/14", thread: "019b2000-0000-7000-8000-0000000000d1",
+                               texts: ["again"], base: (codexSession, first.ends[0]))
+        let content = try Data(contentsOf: full.url)
+        try content.prefix(200).write(to: full.url)
+        let (file, reports) = try followCodex(full.url, root: root)
+        defer { file.cancel() }
+        let handle = try FileHandle(forWritingTo: full.url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: content.dropFirst(200))
+        try handle.close()
+        wait(reports) { $0.kinds == ["prompt:kept", "prompt:again"] }
+        XCTAssertEqual(reports.latest?.hasOlder, false)
+    }
+
+    /// A file in the chain whose first line can't be read may go on from
+    /// anything: there may be more.
+    func testCodexBaseWithoutAReadableFirstLineShowsThereIsMore() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let folder = root.appendingPathComponent("2026/12/12")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let base = folder.appendingPathComponent("rollout-2026-12-12T10-00-00-\(codexSession).jsonl")
+        try Data(repeating: UInt8(ascii: "x"), count: (1 << 20) + 10).write(to: base)
+        let head = try rollout(root, day: "2026/12/14", thread: "019b2000-0000-7000-8000-0000000000e1",
+                               texts: ["new"], base: (codexSession, 100))
+        let (file, reports) = try followCodex(head.url, root: root)
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        XCTAssertEqual(reports.latest?.kinds, ["prompt:new"])
+        XCTAssertEqual(reports.latest?.hasOlder, true)
     }
 
     /// A head that fits with history too long to: the history is read

@@ -44,6 +44,9 @@ public final class TranscriptFile: @unchecked Sendable {
     private var readTail = Data()
     private var pending = Data()
     private var skippingLine = false
+    /// The file's first line, which says what it goes on from, wasn't
+    /// complete when it was opened: open it again once it is.
+    private var historyPending = false
     private var last: TranscriptWindow?
     private var cancelled = false
 
@@ -103,6 +106,7 @@ public final class TranscriptFile: @unchecked Sendable {
         var span = initialBytes
         var history: History?
         defer { history?.close() }
+        historyPending = false
         while true {
             reader = makeReader()
             readTail = Data()
@@ -117,6 +121,7 @@ public final class TranscriptFile: @unchecked Sendable {
                 offset = 0
                 skippingLine = false
                 if history == nil { history = History(head: descriptor, url: url, base: base) }
+                historyPending = history!.pending
                 moreBefore = readHistory(history!, span: span - info.st_size)
             }
             guard readToEnd() else { return open() }
@@ -139,12 +144,26 @@ public final class TranscriptFile: @unchecked Sendable {
         var parts: [(fd: Int32, end: off_t)] = []
         /// There's history before `parts` that can't be read.
         var unreadable = false
+        /// The file's own first line isn't all there yet.
+        var pending = false
 
         init(head: Int32, url: URL, base: (Data, URL) -> TranscriptBase) {
             var current = (fd: head, url: url)
             var seen: Set<String> = [url.path]
             for _ in 0..<Self.depthLimit {
-                guard let line = TranscriptFile.firstLine(of: current.fd) else { return }
+                let line: Data
+                switch TranscriptFile.firstLine(of: current.fd) {
+                case .line(let data):
+                    line = data
+                case .incomplete where current.fd == head:
+                    pending = true
+                    return
+                case .incomplete, .tooLong:
+                    // A file whose first line can't be read may go on
+                    // from anything.
+                    unreadable = true
+                    return
+                }
                 switch base(line, current.url) {
                 case .none:
                     return
@@ -207,25 +226,33 @@ public final class TranscriptFile: @unchecked Sendable {
         skippingLine = false
     }
 
-    /// The file's first line, if it has one within a megabyte.
-    static func firstLine(of fd: Int32) -> Data? {
+    enum FirstLine: Equatable {
+        case line(Data)
+        /// The file ends before the first line does (or is empty).
+        case incomplete
+        /// No line break in the first megabyte (Codex's are under 30 KB).
+        case tooLong
+    }
+
+    static func firstLine(of fd: Int32) -> FirstLine {
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         var line = Data()
         var position: off_t = 0
         while line.count < 1 << 20 {
             let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, position) }
-            guard count > 0 else { return nil }
+            guard count > 0 else { return .incomplete }
             if let newline = buffer[0..<count].firstIndex(of: UInt8(ascii: "\n")) {
-                return line + buffer[0..<newline]
+                return .line(line + buffer[0..<newline])
             }
             line.append(contentsOf: buffer[0..<count])
             position += off_t(count)
         }
-        return nil
+        return .tooLong
     }
 
     private func readAppended() {
         guard readToEnd() else { return open() }
+        if historyPending, case .line = Self.firstLine(of: fd) { return open() }
         publish()
     }
 

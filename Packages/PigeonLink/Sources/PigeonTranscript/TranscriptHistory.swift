@@ -18,7 +18,7 @@ extension TranscriptSource {
     public func base(after firstLine: Data, of file: URL) -> TranscriptBase {
         switch format {
         case .claudeCode: .none
-        case .codex: CodexHistory.base(after: firstLine, session: sessionID, near: file, root: root)
+        case .codex: CodexHistory.base(after: firstLine, of: file, root: root)
         }
     }
 }
@@ -29,18 +29,28 @@ extension TranscriptSource {
 /// thread it came from (the session id for the session's first rollout)
 /// and how many bytes of that rollout are kept (`end_byte_offset`, at a
 /// line break). Rewinding to the first prompt keeps nothing and has no
-/// base. The kept part may be in another day's folder, so it's looked for
-/// under the whole sessions root — measured on Codex 0.177.
+/// base; a rewind to a prompt kept from further back names the rollout
+/// that holds it, not the one in between. `codex fork` starts a new
+/// session the same way, from the forked session's rollout
+/// (`forked_from_id`). The kept part may be in another day's folder, so
+/// it's looked for under the whole sessions root — measured on Codex
+/// 0.177.4.
 enum CodexHistory {
-    static func base(after firstLine: Data, session sessionID: String, near file: URL, root: URL) -> TranscriptBase {
+    static func base(after firstLine: Data, of file: URL, root: URL) -> TranscriptBase {
         guard let entry = (try? JSONSerialization.jsonObject(with: firstLine)) as? [String: Any],
               entry["type"] as? String == "session_meta",
               let meta = entry["payload"] as? [String: Any],
               let base = meta["history_base"] as? [String: Any]
         else { return .none }
-        guard let thread = base["thread_id"] as? String, let end = (base["end_byte_offset"] as? NSNumber)?.int64Value,
-              end > 0,
-              let url = locate(thread: thread, session: sessionID, near: file, root: root)
+        // The rollout says which session it's of; that must be the one
+        // its name is bound to. Its base is that session's, or the forked
+        // session's.
+        guard let own = meta["id"] as? String, TranscriptFormat.codexThread(file.lastPathComponent, session: own) != nil,
+              let thread = base["thread_id"] as? String, let end = (base["end_byte_offset"] as? NSNumber)?.int64Value,
+              end > 0
+        else { return .unreadable }
+        let sessions = [own] + [meta["forked_from_id"] as? String].compactMap { $0 }.filter { $0 != own }
+        guard let url = sessions.lazy.compactMap({ locate(thread: thread, session: $0, near: file, root: root) }).first
         else { return .unreadable }
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= end else { return .unreadable }

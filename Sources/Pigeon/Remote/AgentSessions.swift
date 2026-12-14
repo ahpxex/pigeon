@@ -279,10 +279,14 @@ final class AgentSessions {
         if let last = session.transcriptClaim, last.sessionID == sessionID, last.format == format {
             guard let path = claim.path, path != last.path || session.transcript == nil else { return }
         }
+        let previous = (session.transcriptClaim, session.transcript)
         session.transcriptClaim = claim
         session.transcript = claim.path.flatMap {
             TranscriptLocation.validated(path: $0, sessionID: sessionID, format: format, root: root)
         }
+        // Logged when the outcome changes, not on every hook while a path
+        // stays unreadable.
+        guard previous.0 != claim || previous.1 != session.transcript else { return }
         let reading = session.transcript != nil, path = claim.path ?? "(no path)"
         Self.transcriptLog.info("""
             \(format.rawValue, privacy: .public) session \(sessionID, privacy: .public) surface \(surfaceID, privacy: .public): \
