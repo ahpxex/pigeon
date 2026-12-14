@@ -234,7 +234,7 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
 
 已知改进点：语言一致性 eval 需要 LLM judge；确认应答目前只有 y/N 两态（没有"本次会话总是允许"）；`intent` 缺失时确认文案回落到 "Run: <argv>"（英文）；AI 标题的时间阈值不可配置（标题模型可选，但跟随 agent 的 Provider）。
 
-## 手机端（iPhone 镜像，`mobile` 分支）
+## 手机端（iPhone 镜像）
 
 手机**不跑终端模拟器**，它控制 Mac 上的：手机上的终端是 Mac 终端的实时副本，双向——手机打的字 Mac 立刻显示，反之亦然。屏幕尺寸以 Mac 的网格为准，手机缩放/平移。连接路径（用户定）：局域网 → 自建 Cloudflare Durable Object 中继 → 打洞直连；目前只有局域网。
 
@@ -339,7 +339,7 @@ Git 面板路由（`DriverServer+Git.swift`）：面板的行和按钮 driver �
 
 **多窗口**（已实现）：`WindowGroup(id:"main")`，每窗口一个 `TabManager` 实例（`TerminalWorkspace` 的 @StateObject），静态弱引用 registry（`TabManager.all` / `forKeyWindow` / `manager(owning:)`）。ghostty action 通知广播给所有 manager，各自按"surface 归属"过滤（menu 的 nil-object 请求由 key window 的 manager 接）；`forKeyWindow` 在 app 未激活时（driver 的 curl 请求）回退 `NSApp.orderedWindows` 前后顺序。新窗口：⌘N 菜单直接 openWindow；ghostty NEW_WINDOW action → `.pigeonNewWindow` 通知（带 UUID）→ 每窗口一个 NewWindowBridge，静态 claim 集合保证只开一个。`WindowBridge` 的 attach 必须走 NSView 子类的 `viewDidMoveToWindow`（makeNSView 里 async 抓 window 对新开窗口不可靠，会漏装 delegate）。`WindowBridge` 持有 manager 但**不观察**它（coordinator 自己跟 `$selectedTabID`），只在窗口变化时重新订阅（观察 manager 会让任何 tab 的任何变化都重建订阅）；delegate 代理仍在每次 update 时复查。侧边栏状态 `WorkspaceState` 每窗口一份，持久化键共享（后写胜出）。
 
-路线图（用户随时会调整）：手机端（`mobile` 分支：Mac 侧服务与 iPhone app（局域网，含 agent 聊天界面与审批/提问/计划卡片、按手机宽度重排、系统输入法）已完成；下一步 Cloudflare Durable Object 中继 → 打洞直连；真机要用户的开发者签名）→ Agent 打磨 → splits。
+路线图（用户随时会调整）：手机端（Mac 侧服务与 iPhone app（局域网，含 agent 聊天界面与审批/提问/计划卡片、按手机宽度重排、系统输入法）已完成；下一步 Cloudflare Durable Object 中继 → 打洞直连；真机要用户的开发者签名）→ Agent 打磨 → splits。
 
 ## 约定
 
