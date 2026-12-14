@@ -17,8 +17,10 @@ import PigeonReplica
 //                                asks to continue every attached stream
 //   find <url>                   where MacFinder finds the code's Mac
 //                                (Bonjour by id, then the code's addresses)
-//   findconnect <url>            reconnect through MacFinder, as the app does
-//                                (with the relay the Mac last reported)
+//   findconnect <url> [nobrowse] reconnect through MacFinder, as the app does
+//                                (with the relay the Mac last reported);
+//                                nobrowse: the code's addresses only, as
+//                                across a VPN with no Bonjour
 //   relaypair <url>              pair through the code's relay only
 //   relayconnect [resume]        reconnect through the relay the Mac
 //                                last reported (Welcome.relay) only
@@ -204,12 +206,13 @@ for await line in lines {
         case "findconnect":
             // Reconnect the paired phone the way the app does: through
             // MacFinder (Bonjour by id, then the code's addresses).
-            guard words.count == 2, let url = URL(string: String(words[1])) else { throw DriverError("findconnect <url>") }
+            guard words.count >= 2, let url = URL(string: String(words[1])) else { throw DriverError("findconnect <url> [nobrowse]") }
             let code = try PairingCode(url: url)
             let connection = try phone.current()
             let started = Date()
             let welcome = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan,
-                                                      relay: phone.locked({ phone.relay }), resume: true)
+                                                      relay: phone.locked({ phone.relay }), resume: true,
+                                                      browse: !(words.count >= 3 && words[2] == "nobrowse"))
             phone.learned(welcome)
             emit(["ok": true, "mac": welcome.mac, "seconds": Date().timeIntervalSince(started),
                   "route": connection.route?.rawValue ?? NSNull()])

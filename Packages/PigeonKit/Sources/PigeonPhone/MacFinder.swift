@@ -81,12 +81,18 @@ public enum MacFinder {
     }
 
     /// How long the paths on this network get before the relay is tried
-    /// too: on the Mac's network they connect in milliseconds, and the
-    /// relay is the slower path.
-    public static let relayHeadStart: TimeInterval = 1.2
+    /// too, counted from when they're known (Bonjour answered, or its
+    /// browse gave up): on the Mac's network they connect in milliseconds,
+    /// and the relay is the slower path. Counting from the start instead
+    /// would have a phone that can only use the code's addresses (no
+    /// Bonjour across a VPN) race the relay as Bonjour's browse ends.
+    public static let relayGrace: TimeInterval = 0.8
+    /// …but the relay is tried by this long after the start whatever
+    /// happens on this network.
+    public static let relayLatest: TimeInterval = 3
 
     /// Connect over the first path that works: the Mac's endpoints on this
-    /// network (`endpoints`), and after `relayHeadStart` the relay when
+    /// network (`endpoints`), and a little after them (`relayGrace`) the relay when
     /// the Mac has one. Paths are opened side by side, but only one
     /// handshake at a time reaches the Mac, in the order the paths opened:
     /// a second one would take over the device's link (and its resume
@@ -141,12 +147,14 @@ public enum MacFinder {
     static func open(macID: String, hints: [String], relay: URL?, macKey: Data,
                      browse: Bool) -> (AsyncStream<Path>, Task<Void, Never>) {
         let (paths, yield) = AsyncStream<Path>.makeStream()
+        let (nearbyKnown, known) = AsyncStream<Void>.makeStream()
         let opener = Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
                     let candidates = browse
                         ? await endpoints(macID: macID, hints: hints)
                         : hints.compactMap(endpoint(hostPort:))
+                    known.finish()
                     if candidates.isEmpty {
                         yield.yield(.failed(MacConnection.Failure("Mac not found on this network"), .direct))
                     }
@@ -162,7 +170,16 @@ public enum MacFinder {
                 if let relay {
                     group.addTask {
                         do {
-                            try await Task.sleep(nanoseconds: UInt64(relayHeadStart * 1_000_000_000))
+                            await withTaskGroup(of: Void.self) { wait in
+                                wait.addTask {
+                                    for await _ in nearbyKnown {}
+                                    try? await Task.sleep(nanoseconds: UInt64(relayGrace * 1_000_000_000))
+                                }
+                                wait.addTask { try? await Task.sleep(nanoseconds: UInt64(relayLatest * 1_000_000_000)) }
+                                await wait.next()
+                                wait.cancelAll()
+                            }
+                            try Task.checkCancellation()
                             yield.yield(.opened(try await RelayTransport.connect(relay: relay, macKey: macKey), .relay))
                         } catch is CancellationError {
                         } catch {

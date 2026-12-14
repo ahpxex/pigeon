@@ -210,6 +210,9 @@ try {
     result = await phone.ask(`findconnect ${url}`);
     check("with the relay known too, a phone on the Mac's network connects directly",
       result.ok === true && result.route === "direct", JSON.stringify(result));
+    result = await phone.ask(`findconnect ${url} nobrowse`);
+    check("…also with only the code's addresses (no Bonjour, as across a VPN)",
+      result.ok === true && result.route === "direct", JSON.stringify(result));
   } finally {
     impostor.kill();
     silent.stop(true);
