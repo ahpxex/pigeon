@@ -9,12 +9,15 @@ import PigeonTranscript
 ///   GET  /mobile/state     -> {enabled, port, error, macName, ghostty,
 ///                              devices: [{id, name, connected}],
 ///                              pairing: {url, paired, fingerprint}?,
-///                              relay: {url|null, state|null, reason|null, room|null}}
+///                              relay: {url|null, state|null, reason|null, room|null,
+///                                      sent, received, refuseLAN}}
 ///   POST /mobile/relay     <- {url: "ws://127.0.0.1:…"|"wss://…"|null}
 ///                              use this relay (null: none) instead of the
 ///                              setting, in memory only; {reset: true} goes
 ///                              back to the setting. Set it before enabling
 ///                              the link so tests never reach the real relay.
+///                              {refuseLAN: bool} refuses phones on the LAN
+///                              (they come through the relay instead).
 ///   POST /mobile/enable    <- {enabled}  (same as the Settings toggle)
 ///   POST /mobile/pair      -> {url}      show a new pairing code
 ///   POST /mobile/pair/end                close the code
@@ -63,6 +66,10 @@ extension DriverServer {
         case ("POST", "/mobile/relay"):
             guard let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] else {
                 return LocalHTTP.Response(status: 400, error: "expected {url} or {reset: true}")
+            }
+            if let refuse = json["refuseLAN"] as? Bool {
+                MobileService.refuseLAN = refuse
+                return LocalHTTP.Response(json: Self.mobileState(service))
             }
             if json["reset"] as? Bool == true {
                 MobileService.relayOverride = nil
@@ -123,6 +130,8 @@ extension DriverServer {
             "url": service.relayURL?.absoluteString ?? NSNull(),
             "room": service.macKey.map { Relay.room(for: $0.publicKey.rawRepresentation) } ?? NSNull(),
             "state": NSNull(), "reason": NSNull(),
+            "sent": service.relaySeat?.traffic.sent ?? 0, "received": service.relaySeat?.traffic.received ?? 0,
+            "refuseLAN": MobileService.refuseLAN,
         ]
         switch service.relayState {
         case .connecting: relay["state"] = "connecting"

@@ -46,6 +46,7 @@ import { $ } from "bun";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { startLocalRelay } from "../relay/test/local-relay.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const DRIVER = "http://127.0.0.1:8790";
@@ -181,9 +182,10 @@ if (typeof initial !== "object") {
   process.exit(1);
 }
 const knownDevices = new Set((initial.devices ?? []).map((d: any) => d.id));
-// No relay for this run (set before the link goes on, so the dev instance
-// never reaches the real one): the app finds the Mac on this network.
-await driver("POST", "/mobile/relay", { url: null });
+// A relay run locally (set before the link goes on, so the dev instance
+// never reaches the real one).
+const relay = await startLocalRelay();
+await driver("POST", "/mobile/relay", { url: relay.url });
 await driver("POST", "/mobile/enable", { enabled: true });
 const { id: tab } = await driver("POST", "/tabs/new");
 await sleep(1000);
@@ -231,8 +233,10 @@ try {
     const state = await app.state();
     mac = state?.macs?.[0];
     return String(state?.pairing).startsWith("paired") && mac?.status === "connected";
-  }, 15000), JSON.stringify(mac));
+  }, 15000), JSON.stringify({ pairing: (await app.state())?.pairing, mac }));
   macID = mac?.id ?? "";
+  check("on the Mac's network the app connects directly", mac?.route === "direct", JSON.stringify(mac));
+  check("…and keeps the relay the Mac named", mac?.relay === relay.url, JSON.stringify(mac));
   const phone = (await newDevices())[0];
   check("the Mac lists the app as a connected device", phone?.connected === true, JSON.stringify(phone));
 
@@ -661,6 +665,23 @@ try {
   check("switched on again it reconnects and catches up", await until(async () =>
     /^while-off-49$/m.test((await app.screen()).text ?? ""), 30000));
 
+  // Away from the Mac's network: the Mac refuses the app on the LAN, so
+  // it has to come through the relay.
+  await driver("POST", "/mobile/relay", { refuseLAN: true });
+  await driver("POST", "/mobile/enable", { enabled: false });
+  await driver("POST", "/mobile/enable", { enabled: true });
+  check("refused on the LAN, the app connects through the relay", await until(async () => {
+    const m = (await app.state())?.macs?.[0];
+    return m?.status === "connected" && m?.route === "relay";
+  }, 30000), JSON.stringify((await app.state())?.macs?.[0]));
+  await run("echo via-relay-$((8*8))");
+  check("the tab mirrors through the relay", await until(async () =>
+    /^via-relay-64$/m.test((await app.screen()).text ?? ""), 15000));
+  await app.send({ command: "type", text: "echo typed-via-relay-$((3*4))\n" });
+  check("typing from the app goes through the relay", await until(async () =>
+    /^typed-via-relay-12$/m.test(await driver("GET", `/text?id=${tab}`))));
+  await driver("POST", "/mobile/relay", { refuseLAN: false });
+
   // A real input method: an XCTest taps the on-screen pinyin keyboard's
   // keys and candidates (ios/UITests; XCTest's typeText and typeKey go
   // past input methods). The test launches the app itself, so the tab it
@@ -707,6 +728,9 @@ try {
   await app.launch();
   check("a relaunched app reconnects without a code", await until(async () =>
     (await app.state())?.macs?.[0]?.status === "connected", 15000));
+  check("…directly again, and still knows the relay (it was saved)",
+    (await app.state())?.macs?.[0]?.route === "direct" && (await app.state())?.macs?.[0]?.relay === relay.url,
+    JSON.stringify((await app.state())?.macs?.[0]));
   await app.send({ command: "open", mac: macID, tab });
   check("and shows the tab again", await until(async () => /^while-off-49$/m.test((await app.screen()).text ?? "")));
 } finally {
@@ -720,7 +744,9 @@ try {
   await driver("POST", "/tabs/close", { id: tab });
   if (agentTab) await driver("POST", "/tabs/close", { id: agentTab });
   if (!initial.enabled) await driver("POST", "/mobile/enable", { enabled: false });
+  await driver("POST", "/mobile/relay", { refuseLAN: false });
   await driver("POST", "/mobile/relay", { reset: true });
+  await relay.stop();
   await $`xcrun simctl terminate ${device} ${BUNDLE}`.nothrow().quiet();
 }
 

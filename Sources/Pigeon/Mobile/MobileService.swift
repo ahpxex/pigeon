@@ -68,6 +68,7 @@ final class MobileService: ObservableObject {
     private var pairingExpiry: DispatchWorkItem?
     private let queue = DispatchQueue(label: "pigeon.mobile.listener")
     var relaySeat: RelaySeat?
+    var relayToken: UUID?
     var relayWatchers: [Any] = []
     /// Bumped by stop(): a handshake that began before can't finish after.
     private var generation = 0
@@ -263,7 +264,7 @@ final class MobileService: ObservableObject {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard listener != nil else {
+        guard listener != nil, !Self.refuseLAN else {
             connection.cancel()
             return
         }

@@ -13,9 +13,11 @@ extension MobileService {
     private static let relayEnabledKey = "mobileRelayEnabled"
     private static let relayAddressKey = "mobileRelayURL"
 
-    /// Settings: use a relay at all (on unless turned off).
+    /// Settings: use a relay at all. On unless turned off — except in the
+    /// dev build, which runs tests and experiments and shouldn't sit in
+    /// the real relay unless asked to.
     var relayEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: Self.relayEnabledKey) as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: Self.relayEnabledKey) as? Bool ?? !AppVariant.isDev }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.relayEnabledKey)
             objectWillChange.send()
@@ -45,6 +47,10 @@ extension MobileService {
     /// `/mobile/relay`). `.some(nil)` = no relay.
     static var relayOverride: URL??
 
+    /// Tests make phones use the relay by refusing them on the LAN
+    /// (driver `/mobile/relay {refuseLAN}`); in memory only.
+    static var refuseLAN = false
+
     /// The relay this Mac uses and tells phones about; nil for none.
     var relayURL: URL? {
         if let override = Self.relayOverride { return override }
@@ -64,20 +70,23 @@ extension MobileService {
         if relaySeat?.base == wanted { return }
         leaveRelay()
         watchForBetterTimes()
-        var seat: RelaySeat!
-        seat = RelaySeat(base: wanted, macKey: macKey) { [weak self] transport in
+        // Which seat a callback is from, without the seat's callbacks
+        // holding the seat.
+        let token = UUID()
+        let seat = RelaySeat(base: wanted, macKey: macKey) { [weak self] transport in
             Task { @MainActor in
                 // A session from a seat since given up is closed with it.
-                guard let self, self.relaySeat === seat else { return transport.close() }
+                guard let self, self.relayToken == token else { return transport.close() }
                 self.handle(transport)
             }
         } onState: { [weak self] state in
             Task { @MainActor in
-                guard let self, self.relaySeat === seat else { return }
+                guard let self, self.relayToken == token else { return }
                 self.relayState = state
             }
         }
         relaySeat = seat
+        relayToken = token
         relayState = .connecting
         seat.start()
     }
@@ -85,6 +94,7 @@ extension MobileService {
     private func leaveRelay() {
         relaySeat?.stop()
         relaySeat = nil
+        relayToken = nil
         relayState = nil
         for watcher in relayWatchers {
             if let monitor = watcher as? NWPathMonitor { monitor.cancel() }

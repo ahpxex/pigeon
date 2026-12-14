@@ -390,6 +390,7 @@ enum Automation {
         state["path"] = model.path.map { "\($0)" }
         state["macs"] = model.sessions.map { session -> [String: Any] in
             ["id": session.id, "name": session.mac.name, "status": "\(session.status)",
+             "route": session.route?.rawValue as Any, "relay": session.mac.relay?.absoluteString as Any,
              "tabs": session.tabs.map { ["id": $0.id, "title": $0.title] }]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
