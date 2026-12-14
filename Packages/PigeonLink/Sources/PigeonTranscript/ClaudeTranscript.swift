@@ -31,12 +31,18 @@ public protocol TranscriptReader: AnyObject {
 /// back through its parents — not the file's order: rewinding keeps the
 /// abandoned branch in the file, and the new prompt's parent is the point
 /// rewound to. Compaction starts a new root whose `logicalParentUuid` is
-/// the old leaf, so the path continues into what came before. A turn's
-/// parallel tool calls chain one after another and each result's parent is
-/// its call, so results sit off the path: they're matched to calls by
-/// `tool_use_id`, and the latest entry that is only a result isn't taken
-/// as the leaf (it would cut the calls after its own off the path until
-/// their results arrive).
+/// the old leaf, so the path continues into what came before.
+///
+/// One assistant message is written as several entries (one content block
+/// each, chained), and a turn's parallel tool calls are blocks of one
+/// message. Each result's parent is its own call, and what follows the
+/// results hangs off whichever result was written last — measured with
+/// three parallel Bash calls, the slowest first: the next entry's parent
+/// was the first call's result, so the path from it skips the other two
+/// calls. So when the path reaches an assistant entry, every entry of that
+/// message comes along, in file order, and the path goes on from the
+/// first one's parent. Results are matched to calls by `tool_use_id`, and
+/// an entry that is only a result isn't taken as the leaf.
 ///
 /// What's shown (measured on Claude Code 2.1.346): typed prompts and ones
 /// queued while the agent worked (a `queued_command` attachment, not a user
@@ -56,6 +62,8 @@ public final class ClaudeTranscript: TranscriptReader {
 
     struct Node {
         var parent: String?
+        /// An assistant entry's `message.id`.
+        var message: String?
         var pieces: [Piece]
     }
 
@@ -67,6 +75,8 @@ public final class ClaudeTranscript: TranscriptReader {
     private var toolNames: [String: String] = [:]
     private var results: [String: ToolResult] = [:]
     private(set) var leaf: String?
+    /// Each assistant message's entries, in file order.
+    private var messages: [String: [String]] = [:]
 
     public init() {}
 
@@ -87,7 +97,13 @@ public final class ClaudeTranscript: TranscriptReader {
             if let prompt = queuedPrompt(entry["attachment"] as? [String: Any]) { pieces = [.prompt(prompt)] }
         default: break
         }
-        nodes[uuid] = Node(parent: parent, pieces: pieces)
+        var message: String?
+        if entry["type"] as? String == "assistant",
+           let id = (entry["message"] as? [String: Any])?["id"] as? String {
+            message = id
+            if nodes[uuid] == nil { messages[id, default: []].append(uuid) }
+        }
+        nodes[uuid] = Node(parent: parent, message: message, pieces: pieces)
         if !onlyResults { leaf = uuid }
     }
 
@@ -96,16 +112,21 @@ public final class ClaudeTranscript: TranscriptReader {
         var size = 0
         var visited = Set<String>()
         var cursor = leaf
-        while let id = cursor, let node = nodes[id], visited.insert(id).inserted {
-            for (index, piece) in node.pieces.enumerated().reversed() {
-                if newestFirst.count >= limit || (size >= budget && !newestFirst.isEmpty) {
-                    return TranscriptWindow(items: newestFirst.reversed(), hasOlder: true)
+        while let id = cursor, let node = nodes[id], !visited.contains(id) {
+            // The whole message this entry is part of (see above).
+            let group = node.message.flatMap { messages[$0] }.flatMap { $0.contains(id) ? $0 : nil } ?? [id]
+            for member in group.reversed() where visited.insert(member).inserted {
+                guard let entry = nodes[member] else { continue }
+                for (index, piece) in entry.pieces.enumerated().reversed() {
+                    if newestFirst.count >= limit || (size >= budget && !newestFirst.isEmpty) {
+                        return TranscriptWindow(items: newestFirst.reversed(), hasOlder: true)
+                    }
+                    let item = self.item(piece, id: index == 0 ? member : "\(member)#\(index)")
+                    newestFirst.append(item)
+                    size += Self.size(of: item)
                 }
-                let item = self.item(piece, id: index == 0 ? id : "\(id)#\(index)")
-                newestFirst.append(item)
-                size += Self.size(of: item)
             }
-            cursor = node.parent
+            cursor = nodes[group[0]]?.parent
         }
         // Stopped at a parent that isn't loaded: the file was read from
         // part-way through, and there is more before it.
@@ -154,7 +175,8 @@ public final class ClaudeTranscript: TranscriptReader {
         if entry["isCompactSummary"] as? Bool == true { return nil }
         let turn = entry["turnOrigin"] as? String
         let meta = entry["isMeta"] as? Bool == true
-        if turn == "human", !meta { return prompt(text) }
+        // "sdk": a prompt given to `claude -p` (measured on 2.1.346).
+        if turn == "human" || turn == "sdk", !meta { return prompt(text) }
         if origin == "task-notification" || turn == "task_notification" { return taskNotice(text) }
         if origin == "peer" { return handbackNotice(entry) }
         if turn != nil || origin != nil || meta {

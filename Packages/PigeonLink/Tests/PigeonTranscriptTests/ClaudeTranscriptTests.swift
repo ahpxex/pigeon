@@ -21,6 +21,7 @@ struct Fixture {
         entry["sessionId"] = "s"
         lines.append(String(decoding: try! JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]), as: UTF8.self))
         last = uuid
+        lastWasAssistant = false
         return uuid
     }
 
@@ -30,9 +31,18 @@ struct Fixture {
              "message": ["role": "user", "content": text]], parent: parent)
     }
 
+    /// The assistant message entries are part of; a new one starts after
+    /// every non-assistant entry, as Claude Code's do.
+    private var message = 0
+    private var lastWasAssistant = false
+
     @discardableResult
     mutating func assistant(_ block: [String: Any], parent: String?? = .none) -> String {
-        add(["type": "assistant", "message": ["id": "msg", "role": "assistant", "content": [block]]], parent: parent)
+        if !lastWasAssistant { message += 1 }
+        let id = add(["type": "assistant", "message": ["id": "msg\(message)", "role": "assistant", "content": [block]]],
+                     parent: parent)
+        lastWasAssistant = true
+        return id
     }
 
     @discardableResult
@@ -125,6 +135,41 @@ final class ClaudeTranscriptTests: XCTestCase {
         let w = window(f)
         XCTAssertEqual(w.kinds, ["prompt:go", "tool:Read:failed"])
         XCTAssertEqual(w.tool(1)?.output?.head, "File does not exist.")
+    }
+
+    /// As measured (Claude Code 2.1.346, three parallel Bash calls, the
+    /// first slowest): results are written last call first, each hanging
+    /// off its own call, and what follows hangs off the last-written result
+    /// — the first call's. All three calls stay in the timeline, in order.
+    func testParallelCallsWhoseLastResultIsTheFirstCall() {
+        var f = Fixture()
+        f.prompt("three at once")
+        f.assistant(["type": "thinking", "thinking": "", "signature": "s"])
+        let a = f.tool("ta", "Bash", ["command": "sleep 3; echo one"])
+        let b = f.tool("tb", "Bash", ["command": "echo two"])
+        let c = f.tool("tc", "Bash", ["command": "echo three"])
+        f.result("tc", "three", parent: .some(c))
+        f.result("tb", "two", parent: .some(b))
+        f.result("ta", "one", parent: .some(a))
+        f.text("done")
+        XCTAssertEqual(window(f).kinds, ["prompt:three at once", "thinking", "tool:Bash:done", "tool:Bash:done",
+                                         "tool:Bash:done", "text:done"])
+        XCTAssertEqual(window(f).items.compactMap { item -> String? in
+            if case .tool(let tool) = item.content { tool.summary } else { nil }
+        }, ["sleep 3; echo one", "echo two", "echo three"])
+        // While they run, the leaf is the last call: all three show.
+        var g = Fixture()
+        g.prompt("p")
+        g.tool("ta", "Bash", ["command": "a"])
+        g.tool("tb", "Bash", ["command": "b"])
+        g.tool("tc", "Bash", ["command": "c"])
+        XCTAssertEqual(window(g).kinds, ["prompt:p", "tool:Bash:running", "tool:Bash:running", "tool:Bash:running"])
+    }
+
+    func testPrintModePromptsArePrompts() {
+        var f = Fixture()
+        f.add(["type": "user", "turnOrigin": "sdk", "promptSource": "sdk", "message": ["role": "user", "content": "from -p"]])
+        XCTAssertEqual(window(f).kinds, ["prompt:from -p"])
     }
 
     /// Parallel calls chain one after another; each result hangs off its
