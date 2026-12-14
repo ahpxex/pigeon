@@ -26,8 +26,15 @@ final class AgentSessions {
 
     struct Session {
         var source: String
-        /// False once the agent reported its own exit.
+        /// False once the agent has gone: it reported the session's end
+        /// and exited (see `endsWhenExits`).
         var active = true
+        /// The agent's process (TabActivityMonitor.agentProcess), when the
+        /// reporter said who it is.
+        var agentProcess: pid_t?
+        /// The agent reported the session's end but was still running:
+        /// the session ends when it exits.
+        var endPending = false
         /// The pty's foreground process group when the agent last
         /// reported in — the agent itself. Typing into the tab is only
         /// safe while this is still the foreground group; otherwise the
@@ -138,6 +145,8 @@ final class AgentSessions {
         return .current
     }
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Agents whose session's end waits for them to exit, by surface.
+    private var exitWatchers: [String: DispatchSourceProcess] = [:]
     /// Each waiter's timeout, cancelled when an event answers it first —
     /// otherwise every answered long-poll leaves a task asleep for the
     /// rest of its --wait (up to 600 s).
@@ -152,7 +161,7 @@ final class AgentSessions {
     /// process that ran the hook (nil from reporters that predate it).
     func record(
         _ report: HookReport, surfaceID: String, foregroundGroup: pid_t?, reporter: pid_t?,
-        continuesSession: Bool = false
+        agent: pid_t? = nil, continuesSession: Bool = false
     ) {
         let now = Date()
         launched.removeValue(forKey: surfaceID)
@@ -160,7 +169,9 @@ final class AgentSessions {
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
         adoptTranscript(from: report, into: &session, surfaceID: surfaceID)
+        if let agent { session.agentProcess = agent }
         if !report.ended {
+            session.endPending = false
             // Hooks normally fire while the agent owns the terminal, but
             // an agent run in the background (`claude -p … &`) reports
             // while the shell — or another job, a python REPL, an editor —
@@ -218,12 +229,20 @@ final class AgentSessions {
                       session.exchanges[last].finishedAt == nil {
                 session.exchanges[last].finishedAt = now
             }
-            if report.ended {
+            // A session's end isn't always the agent's: Codex ends the
+            // session when the user rewinds and goes on with the same id
+            // at the next prompt; Claude Code's /clear starts another at
+            // once. While the agent runs, the session stays (idle — the
+            // typing guard still wants it in front); it ends when the
+            // agent exits. Without the agent's identity it ends now.
+            let ends = report.ended && !(session.agentProcess.map { endsWhenExits($0, surfaceID: surfaceID) } ?? false)
+            if report.ended, !ends { session.endPending = true }
+            if ends {
                 session.active = false
                 session.agentProcessGroup = nil
             }
             sessions[surfaceID] = session
-            if report.ended {
+            if ends {
                 emit(.ended, surfaceID: surfaceID, text: nil)
             } else {
                 emit(.finished, surfaceID: surfaceID, text: report.reply)
@@ -305,8 +324,40 @@ final class AgentSessions {
         return Date().timeIntervalSince(started) < Self.launchKeyWindow
     }
 
+    /// Watches `pid` for its exit, which ends the session if its end is
+    /// still pending then; false when it has already gone. A kernel event
+    /// (kqueue), not polling — and a fact about the process, like the
+    /// typing guard's foreground check, not a guess at activity.
+    private func endsWhenExits(_ pid: pid_t, surfaceID: String) -> Bool {
+        exitWatchers.removeValue(forKey: surfaceID)?.cancel()
+        let watcher = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        watcher.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.agentExited(pid, surfaceID: surfaceID) }
+        }
+        exitWatchers[surfaceID] = watcher
+        watcher.resume()
+        // Checked after watching starts, so an exit in between isn't missed.
+        guard kill(pid, 0) == 0 || errno != ESRCH else {
+            exitWatchers.removeValue(forKey: surfaceID)?.cancel()
+            return false
+        }
+        return true
+    }
+
+    private func agentExited(_ pid: pid_t, surfaceID: String) {
+        exitWatchers.removeValue(forKey: surfaceID)?.cancel()
+        guard var session = sessions[surfaceID], session.active, session.endPending, session.agentProcess == pid
+        else { return }
+        session.active = false
+        session.endPending = false
+        session.agentProcessGroup = nil
+        sessions[surfaceID] = session
+        emit(.ended, surfaceID: surfaceID, text: nil)
+    }
+
     /// The tab is gone.
     func remove(surfaceID: String) {
+        exitWatchers.removeValue(forKey: surfaceID)?.cancel()
         launched.removeValue(forKey: surfaceID)
         guard let session = sessions[surfaceID] else { return }
         // Emitted while the session (and tab) still exist, so the event

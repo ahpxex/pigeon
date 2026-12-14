@@ -227,6 +227,7 @@ final class TabActivityMonitor {
             report, surfaceID: surfaceID,
             foregroundGroup: foreground,
             reporter: reporter,
+            agent: agent,
             continuesSession: continuesSession)
         return true
     }

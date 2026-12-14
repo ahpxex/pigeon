@@ -669,6 +669,19 @@ try {
   check("read-only allowed from inside", insideText.includes("agent session"));
   await driver("POST", "/tabs/close", { id: other });
 
+  // A session's end from an agent that keeps running — Codex ends the
+  // session when the user rewinds and goes on with the same id at the
+  // next prompt — leaves the session messageable: it ends with the agent.
+  await agentHook(agent.port, "idle", "codex", { hook_event_name: "SessionEnd", session_id: "rewound" }).output;
+  mine = (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID);
+  check("a session's end while its agent runs keeps the session", mine?.state === "idle" && mine?.can_send === true,
+    JSON.stringify(mine));
+  const afterRewind = await pigeon("send", shortID, "after-rewind-91");
+  check("…and a message still reaches the agent", afterRewind.code === 0, afterRewind.out + afterRewind.err);
+  await until("echo of the message", async () =>
+    (await screen()).split("after-rewind-91").length >= 3 ? true : undefined);
+  await agentHook(agent.port, "ping", "codex", { hook_event_name: "SessionStart", session_id: "rewound" }).output;
+
   // Agent gone without a final hook: the shell is in front again.
   // Kill the stand-in agent outright, like a crash: no final hook. (The
   // driver's ctrl keys leak as CSI-u, so no ctrl-d here.)
@@ -724,7 +737,11 @@ try {
     && jobRefused.out.includes("isn't the program in the terminal's foreground"), jobRefused.out);
   check("the other job never received it", !(await screen()).includes("INTO-THE-OTHER-JOB"));
   await agentHook(background.port, "idle", "claude-code", { hook_event_name: "SessionEnd" }).output;
+  check("its session's end waits for it to exit", (await pigeonJSON("sessions")).sessions
+    .some((s: any) => s.id === shortID));
   await $`pkill -f ${background.portFile}`.nothrow().quiet();
+  check("…and comes when it does", await until("session ended", async () =>
+    !(await pigeonJSON("sessions")).sessions.some((s: any) => s.id === shortID) || undefined) === true);
 
   // `new` validates its input before opening anything.
   check("new rejects unknown agents", (await pigeon("new", tmpdir(), "bash")).code === 1);
