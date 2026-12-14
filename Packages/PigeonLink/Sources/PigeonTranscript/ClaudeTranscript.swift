@@ -23,8 +23,18 @@ public protocol TranscriptReader: AnyObject {
     /// One complete line of the transcript (no newline). Lines that aren't
     /// what the reader expects are skipped.
     func ingest(_ line: Data)
+    /// See the extension; called before any line when reading starts mid-file.
+    func startsMidFile()
     /// The newest items, at most `limit` of them and about `budget` bytes.
     func window(limit: Int, budget: Int) -> TranscriptWindow
+}
+
+extension TranscriptReader {
+    /// The file is being read from part-way through: whatever came before
+    /// the first line handed over wasn't read. Readers whose format says
+    /// where the conversation starts (Claude Code's parent links) don't
+    /// need this.
+    public func startsMidFile() {}
 }
 
 /// Claude Code's transcript (`~/.claude/projects/<dir>/<session>.jsonl`).

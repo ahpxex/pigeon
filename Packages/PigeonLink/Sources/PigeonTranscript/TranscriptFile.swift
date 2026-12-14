@@ -91,6 +91,7 @@ public final class TranscriptFile: @unchecked Sendable {
             reader = makeReader()
             offset = max(0, info.st_size - span)
             skippingLine = offset > 0
+            if offset > 0 { reader.startsMidFile() }
             readTail = Data()
             pending = Data()
             guard readToEnd() else { return open() }

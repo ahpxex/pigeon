@@ -25,9 +25,10 @@ final class TranscriptFileTests: XCTestCase {
         var latest: TranscriptWindow? { all.last }
     }
 
-    private func follow(_ url: URL, initialBytes: off_t = 8 << 20) -> (TranscriptFile, Reports) {
+    private func follow(_ url: URL, initialBytes: off_t = 8 << 20,
+                        reader: @escaping () -> TranscriptReader = { ClaudeTranscript() }) -> (TranscriptFile, Reports) {
         let reports = Reports()
-        let file = TranscriptFile(url: url, initialBytes: initialBytes, reader: { ClaudeTranscript() },
+        let file = TranscriptFile(url: url, initialBytes: initialBytes, reader: reader,
                                   onChange: { reports.add($0) })
         file.start()
         return (file, reports)
@@ -155,6 +156,34 @@ final class TranscriptFileTests: XCTestCase {
         XCTAssertEqual(kinds.filter { $0.hasPrefix("tool:") }.count, 10)
         // Only the reads it needed: one report, not one per span.
         XCTAssertEqual(reports.all.count, 1)
+    }
+
+    /// Codex logs no parents, so only the reader being told it starts
+    /// mid-file knows there may be more before.
+    func testCodexRolloutReadFromPartWay() throws {
+        var f = CodexFixture()
+        for index in 0..<400 { f.prompt("p\(index)") }
+        let url = directory.appendingPathComponent("rollout.jsonl")
+        try (f.lines.joined(separator: "\n") + "\n").write(to: url, atomically: false, encoding: .utf8)
+        let (file, reports) = follow(url, initialBytes: 4_000, reader: { CodexTranscript() })
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        let window = try XCTUnwrap(reports.latest)
+        XCTAssertTrue(window.hasOlder)
+        XCTAssertEqual(window.kinds.last, "prompt:p399")
+        XCTAssertLessThan(window.items.count, 200)
+        XCTAssertTrue(window.kinds.allSatisfy { $0.hasPrefix("prompt:p") })
+        let before = f.lines.count
+        f.prompt("p400")
+        try append(f.lines[before...].joined(separator: "\n") + "\n", to: url)
+        wait(reports) { $0.kinds.last == "prompt:p400" && $0.items.count == window.items.count + 1 }
+
+        let small = directory.appendingPathComponent("small.jsonl")
+        try (f.lines.prefix(30).joined(separator: "\n") + "\n").write(to: small, atomically: false, encoding: .utf8)
+        let (whole, wholeReports) = follow(small, reader: { CodexTranscript() })
+        defer { whole.cancel() }
+        wait(wholeReports) { !$0.items.isEmpty }
+        XCTAssertEqual(wholeReports.latest?.hasOlder, false)
     }
 
     func testSymbolicLinkIsNotFollowed() throws {
