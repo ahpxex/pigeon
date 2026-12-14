@@ -108,17 +108,18 @@ final class TabActivityMonitor {
         // Only a process in a Pigeon tab can be the tab's agent; a reporter
         // outside (the variables copied elsewhere) says nothing about it.
         let agent = insideApp ? Self.agentProcess(in: chain, source: source) : nil
-        // An agent the tab's agent started (its process is among the
-        // reporter's parents): its sessions, prompts and stops are its own,
-        // and must not stop the spinner, end the conversation or show up in
-        // the tab's history while the tab's agent works on.
-        if let agent, let owner = activity.agentProcess, agent != owner,
-           chain.contains(where: { $0.pid == owner }) {
+        // While the tab's agent runs, the tab is its: other reporters with
+        // this tab's environment must not stop the spinner, end the
+        // conversation or show up in the tab's history.
+        if let reason = Self.foreignReason(
+            agent: agent, chain: chain, insideApp: insideApp, foreground: foreground,
+            owner: activity.agentProcess, reporterKnown: reporter != nil
+        ) {
             Self.log.info("""
                 \(event, privacy: .public) from \(source ?? "?", privacy: .public) \
                 (\(report.hostEvent ?? "-", privacy: .public)) session \(report.sessionID ?? "-", privacy: .public) \
-                tab \(tab.id.uuidString.prefix(8), privacy: .public): ignored, from agent \(agent, privacy: .public) \
-                run by the tab's agent \(owner, privacy: .public)
+                tab \(tab.id.uuidString.prefix(8), privacy: .public): ignored, \(reason, privacy: .public) \
+                chain \(chain.map { "\($0.pid)/\($0.name)" }.joined(separator: " < "), privacy: .public)
                 """)
             return true
         }
@@ -242,6 +243,41 @@ final class TabActivityMonitor {
     }
 
     private static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh"]
+
+    /// Why a report isn't the tab's agent's, or nil when it is (or can't
+    /// be told apart). Once the tab's agent is known, and for as long as
+    /// it runs in Pigeon, only two reporters speak for the tab: that agent,
+    /// and another agent that has taken the terminal's foreground (claude
+    /// suspended with Ctrl+Z, codex started in front). Everything else with
+    /// the tab's environment is ignored:
+    ///   - an agent the tab's agent runs as a tool (`claude -p`): the
+    ///     tab's agent is among its parents;
+    ///   - one outside Pigeon's process tree — the Codex plugin's broker,
+    ///     started detached, outlives the command that started it, and its
+    ///     Codex reports from under launchd; so does Codex's own daemon;
+    ///   - another agent in the tab, in the background.
+    /// When the agent has exited (or none is known yet) the next one takes
+    /// over; reporters that don't say who they are (older scripts) can't be
+    /// checked and are taken as before.
+    static func foreignReason(
+        agent: pid_t?, chain: [ProcessAncestry.Ancestor], insideApp: Bool,
+        foreground: pid_t?, owner: pid_t?, reporterKnown: Bool
+    ) -> String? {
+        guard reporterKnown, let owner, agent != owner,
+              ProcessAncestry.origin(of: owner, app: getpid()) == .insidePigeon
+        else { return nil }
+        if chain.contains(where: { $0.pid == owner }) {
+            return "from agent \(agent.map { String($0) } ?? "-") run by the tab's agent \(owner)"
+        }
+        guard insideApp else {
+            return "from outside Pigeon while the tab's agent \(owner) runs"
+        }
+        let group = agent.flatMap { agent in chain.first { $0.pid == agent }?.group }
+        guard let group, group == foreground else {
+            return "from agent \(agent.map { String($0) } ?? "-") in the background while the tab's agent \(owner) runs"
+        }
+        return nil
+    }
 
     func remove(tabID: UUID, surfaceID: String) {
         activities.removeValue(forKey: tabID)

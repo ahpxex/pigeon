@@ -102,13 +102,14 @@ const startStandIn = async (background = false) => {
 
 /** Fire a hook from inside the stand-in agent — the reporter runs as its
  *  child with the tab's own environment, like a real host's hook.
- *  `nested`: from an agent the stand-in runs as a tool (`claude -p`). */
+ *  `mode`: from an agent the stand-in runs as a tool (`claude -p`), or
+ *  from a detached process that outlived it (the Codex plugin's broker). */
 const agentHook = (port: string, event: string, source: string, input: unknown,
-                   nested = false) => {
+                   mode?: "nested" | "orphan") => {
   const id = crypto.randomUUID();
   const output = fetch(`http://127.0.0.1:${port}/hook`, {
     method: "POST",
-    body: JSON.stringify({ event, source, input, id, nested }),
+    body: JSON.stringify({ event, source, input, id, mode }),
   }).then((response) => response.text());
   const kill = () =>
     fetch(`http://127.0.0.1:${port}/kill`, { method: "POST", body: JSON.stringify({ id }) });
@@ -143,7 +144,9 @@ try {
   const fire = (event: string, source: string, input: unknown) =>
     agentHook(agent.port, event, source, input);
   const fireNested = (event: string, source: string, input: unknown) =>
-    agentHook(agent.port, event, source, input, true);
+    agentHook(agent.port, event, source, input, "nested");
+  const fireOrphan = (event: string, source: string, input: unknown) =>
+    agentHook(agent.port, event, source, input, "orphan");
   const mySession = async () =>
     (await pigeonJSON("sessions")).sessions.find((s: any) => s.id === shortID);
   const myOutline = async () => (await driver("GET", "/outline/state"))[surface];
@@ -304,6 +307,23 @@ try {
       && conversation.at(-1)?.prompt === "outer task", JSON.stringify(conversation));
   check("its prompt isn't in the tab's outline", (await myOutline())?.entries === outlineBeforeNested
     && (await myOutline())?.last === "outer task", JSON.stringify(await myOutline()));
+  // The Codex plugin's Codex runs under a broker it started detached: once
+  // the plugin's command returns, its hooks come from under launchd, with
+  // the tab's environment. While the tab's agent runs, they aren't its.
+  for (const [event, input] of [
+    ["ping", { hook_event_name: "SessionStart", source: "startup" }],
+    ["busy", { hook_event_name: "UserPromptSubmit", prompt: "orphan prompt" }],
+    ["idle", { hook_event_name: "Stop", last_assistant_message: "orphan reply" }],
+    ["idle", { hook_event_name: "SessionEnd" }],
+  ] as const) {
+    await fireOrphan(event, "codex", { ...input, session_id: "orphan-1" }).output;
+  }
+  mine = await mySession();
+  check("an orphaned agent's hooks (the Codex plugin's broker) leave the tab busy and its session working",
+    (await tab())?.busy === true && mine?.state === "working" && mine?.can_send === true, JSON.stringify(mine));
+  check("…and reach neither events nor the conversation",
+    (await pigeonJSON("events", "--since", String(beforeNested), "--wait", "0")).events.length === 0
+      && !JSON.stringify((await pigeonJSON("show", shortID)).exchanges).includes("orphan"));
   // A report from outside the tab (its variables copied elsewhere) says
   // nothing about which process is the tab's agent. (Typing is refused
   // after it — the reporter doesn't own the terminal — until the agent's

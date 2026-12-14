@@ -8,18 +8,22 @@
 //     the terminal (or, run in the background, from one that doesn't)
 //
 // The test drives it over localhost HTTP:
-//   POST /hook {event, source, input, id?, nested?} → the reporter's stdout
-//   POST /kill {id}                                 → kill that running hook
+//   POST /hook {event, source, input, id?, mode?} → the reporter's stdout
+//   POST /kill {id}                               → kill that running hook
 //
-// `nested: true` fires the hook from an agent this one runs as a tool —
-// Claude Code running `claude -p`, or the Codex plugin running `codex
-// exec`: a child process (this script with --run-hook) that inherits the
-// tab's environment and runs the reporter as its own child.
+// `mode: "nested"` fires the hook from an agent this one runs as a tool —
+// Claude Code running `claude -p`: a child process (this script with
+// --run-hook) that inherits the tab's environment and runs the reporter
+// as its own child.
+// `mode: "orphan"` fires it from a process this one started detached and
+// that has outlived its parent — the Codex plugin's broker, whose Codex
+// runs hooks with the tab's environment from under launchd.
 //
 //   bun scripts/remote-e2e-agent.ts <port-file>
 // writes its port to <port-file> once it is listening.
 
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const REPORTER = join(homedir(), ".config/pigeon/hooks/pigeon-activity");
@@ -31,6 +35,29 @@ if (process.argv[2] === "--run-hook") {
     stdout: "inherit",
   });
   process.exit(await child.exited);
+}
+
+// The detached one: start the runner detached, and exit so it's orphaned.
+if (process.argv[2] === "--orphan-hook") {
+  const { spawn } = await import("node:child_process");
+  spawn(process.execPath, [import.meta.path, "--orphaned", ...process.argv.slice(3)], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+  process.exit(0);
+}
+// …which waits until launchd has adopted it, runs the reporter, and
+// leaves its output in <out>.done.
+if (process.argv[2] === "--orphaned") {
+  const [event, source, input, out] = process.argv.slice(3);
+  const { default: proc } = await import("node:process");
+  for (let i = 0; i < 100 && proc.ppid !== 1; i++) await Bun.sleep(20);
+  const child = Bun.spawn([REPORTER, event, source], { stdin: Bun.file(input), stdout: "pipe" });
+  await child.exited;
+  await Bun.write(out, await new Response(child.stdout).text());
+  const { renameSync } = await import("node:fs");
+  renameSync(out, out + ".done");
+  process.exit(0);
 }
 
 const portFile = process.argv[2];
@@ -47,7 +74,19 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const body = (await request.json().catch(() => ({}))) as Record<string, any>;
     if (url.pathname === "/hook") {
-      const command = body.nested
+      if (body.mode === "orphan") {
+        const dir = mkdtempSync(join(tmpdir(), "pigeon-orphan-"));
+        const input = join(dir, "input.json");
+        const out = join(dir, "out");
+        await Bun.write(input, JSON.stringify(body.input ?? {}));
+        await Bun.spawn([process.execPath, import.meta.path, "--orphan-hook",
+          String(body.event), String(body.source), input, out]).exited;
+        for (let i = 0; i < 250 && !existsSync(out + ".done"); i++) await Bun.sleep(20);
+        const text = existsSync(out + ".done") ? await Bun.file(out + ".done").text() : "";
+        rmSync(dir, { recursive: true, force: true });
+        return new Response(text);
+      }
+      const command = body.mode === "nested"
         ? [process.execPath, import.meta.path, "--run-hook", String(body.event), String(body.source)]
         : [REPORTER, String(body.event), String(body.source)];
       const child = Bun.spawn(command, {
