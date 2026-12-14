@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import PigeonLink
 import PigeonText
+import PigeonTranscript
 
 /// Coding-agent sessions as paired phones watch them (`Link.Agent`): the
 /// conversation, the state, and the approvals, questions and plans
@@ -175,7 +176,7 @@ final class MobileAgentFeed {
     }
 
     /// The transcript of the tab's agent session, when Pigeon may read it.
-    static func transcript(of id: String) -> URL? {
+    static func transcript(of id: String) -> TranscriptSource? {
         guard let (_, tab) = MobileTabFeed.owner(of: id) else { return nil }
         return AgentSessions.shared.sessions[tab.surfaceView.agentSurfaceID]?.transcript
     }

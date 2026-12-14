@@ -39,7 +39,7 @@ final class AgentSessions {
         /// The conversation's transcript, once a report named one Pigeon
         /// may read (see `adoptTranscript`), and the host session it
         /// belongs to.
-        var transcript: URL?
+        var transcript: TranscriptSource?
         var transcriptSession: String?
         private var lastExchangeID = 0
 
@@ -92,10 +92,9 @@ final class AgentSessions {
     static let maxReplyLength = 20_000
     static let maxEvents = 500
 
-    /// Where Claude Code keeps transcripts; the driver points it at a test
-    /// directory.
-    static var claudeTranscriptRoot = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".claude/projects")
+    /// Where each agent keeps transcripts; the driver points them at test
+    /// directories.
+    static var transcriptRoots = Dictionary(uniqueKeysWithValues: TranscriptFormat.allCases.map { ($0, $0.defaultRoot()) })
 
     private(set) var sessions: [String: Session] = [:] {
         didSet { changes.send() }
@@ -249,23 +248,23 @@ final class AgentSessions {
     }
 
     /// Reports reach here only from the tab's own agent (TabActivityMonitor
-    /// ignores the rest), and the path they name is only taken where
-    /// Claude Code keeps transcripts, named after the reporting session
-    /// (TranscriptLocation). A new conversation (another session id, or
+    /// ignores the rest), and the path they name is only taken where that
+    /// agent (Claude Code, Codex) keeps transcripts, named after the
+    /// reporting session (TranscriptLocation). A new conversation (another session id, or
     /// another agent) drops the previous transcript, even when its own
     /// can't be read; a path that can't be read yet (the directory is
     /// made with the first message) is tried again on the next report.
     private func adoptTranscript(from report: HookReport, into session: inout Session) {
-        guard report.source == "claude-code" else {
+        guard let format = report.source.flatMap(TranscriptFormat.init(rawValue:)), let root = Self.transcriptRoots[format] else {
             if report.source != nil { session.transcript = nil; session.transcriptSession = nil }
             return
         }
         guard let sessionID = report.sessionID,
-              sessionID != session.transcriptSession || session.transcript == nil
+              sessionID != session.transcriptSession || session.transcript == nil || session.transcript?.format != format
         else { return }
         session.transcriptSession = sessionID
         session.transcript = report.transcriptPath.flatMap {
-            TranscriptLocation.validated(path: $0, sessionID: sessionID, root: Self.claudeTranscriptRoot)
+            TranscriptLocation.validated(path: $0, sessionID: sessionID, format: format, root: root)
         }
     }
 

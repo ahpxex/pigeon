@@ -1,4 +1,5 @@
 import Foundation
+import PigeonTranscript
 
 /// Driver routes for the iPhone link (Settings → iPhone), so pairing and
 /// the phone protocol can be tested end to end with a stand-in phone
@@ -11,11 +12,13 @@ import Foundation
 ///   POST /mobile/pair      -> {url}      show a new pairing code
 ///   POST /mobile/pair/end                close the code
 ///   POST /mobile/unpair    <- {id}
-///   GET  /mobile/transcripts -> {root, sessions: {<surface>: path|null}}
-///                              the transcript each agent session reads from
-///   POST /mobile/transcripts <- {root: path|null}  where Claude Code
-///                              transcripts may be read from (null: the real
-///                              ~/.claude/projects); in memory only
+///   GET  /mobile/transcripts -> {root, roots: {<agent>: path}, sessions: {<surface>: path|null}}
+///                              the transcript each agent session reads from;
+///                              root is Claude Code's
+///   POST /mobile/transcripts <- {agent?: "claude-code"|"codex", root: path|null}
+///                              where that agent's transcripts may be read
+///                              from (null: the real ~/.claude/projects,
+///                              ~/.codex/sessions); in memory only
 extension DriverServer {
     @MainActor
     func handleMobileRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
@@ -54,14 +57,11 @@ extension DriverServer {
 
         case ("POST", "/mobile/transcripts"):
             guard let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any],
-                  json.keys.contains("root")
-            else { return LocalHTTP.Response(status: 400, error: "expected {root: path|null}") }
-            if let root = json["root"] as? String {
-                AgentSessions.claudeTranscriptRoot = URL(fileURLWithPath: root)
-            } else {
-                AgentSessions.claudeTranscriptRoot = FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent(".claude/projects")
-            }
+                  json.keys.contains("root"),
+                  let format = TranscriptFormat(rawValue: json["agent"] as? String ?? "claude-code")
+            else { return LocalHTTP.Response(status: 400, error: "expected {agent?: claude-code|codex, root: path|null}") }
+            AgentSessions.transcriptRoots[format] = (json["root"] as? String).map { URL(fileURLWithPath: $0) }
+                ?? format.defaultRoot()
             return LocalHTTP.Response(json: Self.transcriptState())
 
         default:
@@ -72,8 +72,9 @@ extension DriverServer {
     @MainActor
     private static func transcriptState() -> [String: Any] {
         [
-            "root": AgentSessions.claudeTranscriptRoot.path,
-            "sessions": AgentSessions.shared.sessions.mapValues { $0.transcript?.path as Any? ?? NSNull() },
+            "root": AgentSessions.transcriptRoots[.claudeCode]?.path as Any? ?? NSNull(),
+            "roots": Dictionary(uniqueKeysWithValues: AgentSessions.transcriptRoots.map { ($0.key.rawValue, $0.value.path) }),
+            "sessions": AgentSessions.shared.sessions.mapValues { $0.transcript?.url.path as Any? ?? NSNull() },
         ]
     }
 

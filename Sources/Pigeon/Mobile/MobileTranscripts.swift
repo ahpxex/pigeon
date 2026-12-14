@@ -21,37 +21,37 @@ final class MobileTranscripts {
         var window: TranscriptWindow?
     }
 
-    private var followed: [URL: Followed] = [:]
+    private var followed: [TranscriptSource: Followed] = [:]
 
     private init() {}
 
     /// The transcript's timeline as last read; starts following it (and
     /// answers nil until the first read is in).
-    func window(for url: URL) -> TranscriptWindow? {
-        if let entry = followed[url] { return entry.window }
+    func window(for source: TranscriptSource) -> TranscriptWindow? {
+        if let entry = followed[source] { return entry.window }
         let token = UUID()
-        let file = TranscriptFile(url: url, reader: { ClaudeTranscript() }) { [weak self] window in
+        let file = TranscriptFile(url: source.url, reader: source.format.makeReader) { [weak self] window in
             // The main queue keeps the reports in order.
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.update(url, token: token, window) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.update(source, token: token, window) } }
         }
-        followed[url] = Followed(file: file, token: token)
+        followed[source] = Followed(file: file, token: token)
         file.start()
         return nil
     }
 
     /// Stops following every transcript not in `urls`.
-    func keep(only urls: Set<URL>) {
-        for (url, entry) in followed where !urls.contains(url) {
+    func keep(only sources: Set<TranscriptSource>) {
+        for (source, entry) in followed where !sources.contains(source) {
             entry.file.cancel()
-            followed.removeValue(forKey: url)
+            followed.removeValue(forKey: source)
         }
     }
 
-    private func update(_ url: URL, token: UUID, _ window: TranscriptWindow) {
+    private func update(_ source: TranscriptSource, token: UUID, _ window: TranscriptWindow) {
         // A report from a file already let go of (perhaps followed again
         // since) is dropped.
-        guard followed[url]?.token == token else { return }
-        followed[url]?.window = window
+        guard followed[source]?.token == token else { return }
+        followed[source]?.window = window
         changes.send()
     }
 }

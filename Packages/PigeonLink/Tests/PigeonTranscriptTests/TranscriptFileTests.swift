@@ -208,31 +208,53 @@ final class TranscriptFileTests: XCTestCase {
         let resolved = URL(fileURLWithPath: String(cString: realpath(project.path, nil)) + "/abc-123.jsonl")
 
         // Not written yet is fine: the directory is where transcripts go.
-        XCTAssertEqual(TranscriptLocation.validated(path: path, sessionID: "abc-123", root: root), resolved)
+        XCTAssertEqual(TranscriptLocation.validated(path: path, sessionID: "abc-123", format: .claudeCode, root: root)?.url, resolved)
         // Named after another session, relative, or a bad session id.
-        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: "other", root: root))
-        XCTAssertNil(TranscriptLocation.validated(path: "projects/-tmp-x/abc-123.jsonl", sessionID: "abc-123", root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: "other", format: .claudeCode, root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: "projects/-tmp-x/abc-123.jsonl", sessionID: "abc-123", format: .claudeCode, root: root))
         XCTAssertNil(TranscriptLocation.validated(path: project.appendingPathComponent("...jsonl").path,
-                                                  sessionID: "..", root: root))
+                                                  sessionID: "..", format: .claudeCode, root: root))
         // Outside the root, directly or through a link or `..`.
         let outside = directory.appendingPathComponent("elsewhere")
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         XCTAssertNil(TranscriptLocation.validated(path: outside.appendingPathComponent("abc-123.jsonl").path,
-                                                  sessionID: "abc-123", root: root))
+                                                  sessionID: "abc-123", format: .claudeCode, root: root))
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
-        XCTAssertNil(TranscriptLocation.validated(path: root.path + "/link/abc-123.jsonl", sessionID: "abc-123", root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: root.path + "/link/abc-123.jsonl", sessionID: "abc-123", format: .claudeCode, root: root))
         XCTAssertNil(TranscriptLocation.validated(path: root.path + "/../elsewhere/abc-123.jsonl",
-                                                  sessionID: "abc-123", root: root))
+                                                  sessionID: "abc-123", format: .claudeCode, root: root))
         // The root itself isn't a project directory... but a file in it is
         // still under it; a file that is a link is refused.
         try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "/etc/hosts")
-        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: "abc-123", root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: "abc-123", format: .claudeCode, root: root))
         try FileManager.default.removeItem(atPath: path)
         try "".write(toFile: path, atomically: false, encoding: .utf8)
-        XCTAssertEqual(TranscriptLocation.validated(path: path, sessionID: "abc-123", root: root), resolved)
+        XCTAssertEqual(TranscriptLocation.validated(path: path, sessionID: "abc-123", format: .claudeCode, root: root)?.url, resolved)
         // A directory where the file should be.
         let dirPath = project.appendingPathComponent("d1.jsonl").path
         try FileManager.default.createDirectory(atPath: dirPath, withIntermediateDirectories: false)
-        XCTAssertNil(TranscriptLocation.validated(path: dirPath, sessionID: "d1", root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: dirPath, sessionID: "d1", format: .claudeCode, root: root))
+    }
+
+    func testCodexRolloutLocation() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let day = root.appendingPathComponent("2026/12/14")
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let session = "019b1f2e-0000-7000-8000-00000000abcd"
+        let name = "rollout-2026-12-14T15-00-00-\(session).jsonl"
+        let found = TranscriptLocation.validated(path: day.appendingPathComponent(name).path, sessionID: session,
+                                                 format: .codex, root: root)
+        XCTAssertEqual(found?.format, .codex)
+        XCTAssertEqual(found?.url.lastPathComponent, name)
+        // Another session's rollout, a Claude Code name, no time part.
+        XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent(name).path, sessionID: "other",
+                                                  format: .codex, root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent("\(session).jsonl").path,
+                                                  sessionID: session, format: .codex, root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent("rollout-\(session).jsonl").path,
+                                                  sessionID: session, format: .codex, root: root))
+        // A Codex name under the Claude Code format is refused too.
+        XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent(name).path, sessionID: session,
+                                                  format: .claudeCode, root: root))
     }
 }

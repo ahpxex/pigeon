@@ -611,7 +611,38 @@ async function transcriptTimeline(
     await report(`e2e-${crypto.randomUUID()}`, "/etc/hosts");
     check("a new conversation drops the old timeline", await until(async () =>
       ((state = await view()).timeline ?? []).length === 0), JSON.stringify(state?.timeline));
+
+    // Codex: its rollout, under its own sessions folder, read by its
+    // own reader (no parent links; items as Codex shows them).
+    const codexRoot = join(base, "sessions");
+    const day = join(codexRoot, "2026", "12", "14");
+    mkdirSync(day, { recursive: true });
+    const thread = crypto.randomUUID();
+    const rollout = join(day, `rollout-2026-12-14T15-00-00-${thread}.jsonl`);
+    const line = (entry: unknown) => appendFileSync(rollout, JSON.stringify(entry) + "\n");
+    const item = (item: Record<string, unknown>) =>
+      line({ type: "event_msg", payload: { type: "item_completed", turn_id: "t1", item } });
+    line({ type: "session_meta", payload: { id: thread } });
+    item({ type: "UserMessage", id: "u1", content: [{ type: "text", text: "count the files" }] });
+    line({ type: "response_item", payload: { type: "function_call", name: "exec", arguments: "{}" } });
+    item({ type: "CommandExecution", id: "c1", command: ["/bin/zsh", "-lc", "ls | wc -l"], status: "completed",
+           aggregated_output: "2\n", exit_code: 0 });
+    // Until Codex's root points here, the rollout is outside it.
+    await fire("idle", "codex", { hook_event_name: "Stop", session_id: thread, transcript_path: rollout });
+    check("a rollout outside Codex's sessions folder isn't read", !(await sessions()).includes(rollout));
+    await driver("POST", "/mobile/transcripts", { agent: "codex", root: codexRoot });
+    await fire("idle", "codex", { hook_event_name: "Stop", session_id: thread, transcript_path: rollout });
+    check("the Codex session's rollout is taken", (await sessions()).includes(rollout));
+    check("its timeline reaches the phone", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline)) === JSON.stringify(["prompt:count the files", "tool:Shell:done"])),
+      JSON.stringify(state?.timeline));
+    item({ type: "AgentMessage", id: "a1", content: [{ type: "Text", text: "Two." }], phase: "final_answer" });
+    check("what Codex appends follows", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline))
+        === JSON.stringify(["prompt:count the files", "tool:Shell:done", "text:Two."])),
+      JSON.stringify(state?.timeline));
   } finally {
+    await driver("POST", "/mobile/transcripts", { agent: "codex", root: null });
     await driver("POST", "/mobile/transcripts", { root: previousRoot });
     rmSync(base, { recursive: true, force: true });
   }
