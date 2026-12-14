@@ -70,6 +70,10 @@ targets:
           - _pigeon._tcp
         NSLocalNetworkUsageDescription: Pigeon connects to your Mac on the local network to show and control its terminals.
         NSCameraUsageDescription: Pigeon scans the pairing code your Mac shows.
+        # Export compliance (the user declared it): all the encryption is the
+        # operating system's — Noise on CryptoKit (X25519, ChaChaPoly,
+        # SHA-256), TLS to the relay by Network.framework — so it is exempt.
+        ITSAppUsesNonExemptEncryption: false
         # Pairing links (pigeon://pair?...) from the Mac's code, scanned by
         # the Camera app or pasted.
         CFBundleURLTypes:
