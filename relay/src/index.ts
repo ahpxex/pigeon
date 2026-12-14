@@ -44,6 +44,9 @@ const MAX_PENDING = 4;
  *  per room: a room-wide budget is one anybody who knows the room can
  *  spend for everyone. */
 const OPENS_PER_MINUTE = 12;
+/** And all addresses together, far above any real use: bounds what a
+ *  crowd of addresses can cost (and the size of the table). */
+const ROOM_OPENS_PER_MINUTE = 120;
 const PROOF_DEADLINE_MS = 10_000;
 
 const encoder = new TextEncoder();
@@ -91,7 +94,7 @@ export class Room extends DurableObject<Env> {
     if (side === "mac") {
       await this.challenge(server, room);
     } else {
-      this.admitPhone(server, request.headers.get("CF-Connecting-IP") ?? "unknown");
+      this.admitPhone(server, addressKey(request.headers.get("CF-Connecting-IP")));
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -181,7 +184,10 @@ export class Room extends DurableObject<Env> {
       if (recent.length) this.opens.set(key, recent); else this.opens.delete(key);
     }
     const recent = this.opens.get(address) ?? [];
-    if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE) {
+    let total = 0;
+    for (const times of this.opens.values()) total += times.length;
+    if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE
+        || total >= ROOM_OPENS_PER_MINUTE) {
       socket.close(4429, "too many connections to this Mac");
       return;
     }
@@ -283,6 +289,20 @@ export class Room extends DurableObject<Env> {
   private phone(session: number): WebSocket | undefined {
     return this.sockets("phone").find((socket) => (socket.deserializeAttachment() as { session: number }).session === session);
   }
+}
+
+/** Whom the open rate counts: the client address, or for IPv6 its /64
+ *  (one subscriber's network: an address per request costs nothing). */
+function addressKey(address: string | null): string {
+  if (!address) return "unknown";
+  if (!address.includes(":")) return address;
+  const [head, tail = ""] = address.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = address.includes("::")
+    ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right]
+    : left;
+  return groups.slice(0, 4).map((group) => group.toLowerCase().replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
 function since(socket: WebSocket): number {

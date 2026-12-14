@@ -381,6 +381,14 @@ try {
       }
     }
     check(refused === 1, `one address gets twelve phone connections a minute (${refused} refused of 13)`);
+    const sameNetwork = new Client(`/v1/${key.room}/phone`, "2001:db8:1:2::1");
+    for (let index = 0; index < 11; index++) {
+      const phone = new Client(`/v1/${key.room}/phone`, `2001:db8:1:2:${index}::${index + 2}`);
+      if ((await phone.json())?.t === "ready") { await mac.json(); phone.close(1000); await mac.json(); }
+    }
+    if ((await sameNetwork.json())?.t === "ready") { await mac.json(); sameNetwork.close(1000); await mac.json(); }
+    const thirteenth = new Client(`/v1/${key.room}/phone`, "2001:0db8:0001:0002:ffff::9");
+    check((await thirteenth.closeCode()) === 4429, "IPv6 addresses count by their /64");
     const elsewhere = new Client(`/v1/${key.room}/phone`);
     check((await elsewhere.json())?.t === "ready", "while others still get through");
     await mac.json();
