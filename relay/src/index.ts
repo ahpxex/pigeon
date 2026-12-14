@@ -44,8 +44,9 @@ const MAX_PENDING = 4;
  *  per room: a room-wide budget is one anybody who knows the room can
  *  spend for everyone. */
 const OPENS_PER_MINUTE = 12;
-/** Addresses the open rate keeps count of; past this many in a minute a
- *  new address isn't counted. Sharing one count would be a budget one
+/** Addresses the open rate keeps count of: when more have connected
+ *  within a minute, the one seen least recently is forgotten. Every
+ *  address has a count of its own — a shared one would be a budget one
  *  party could spend for the rest, and so would a room-wide limit (which
  *  saves nothing: a refused connection is billed like an admitted one).
  *  MAX_PHONES caps what is open at once. */
@@ -191,7 +192,11 @@ export class Room extends DurableObject<Env> {
       socket.close(4429, "too many connections to this Mac");
       return;
     }
-    if (this.opens.has(address) || this.opens.size < TRACKED_ADDRESSES) this.opens.set(address, [...recent, now]);
+    // Most recent last (a Map keeps insertion order), so the first key
+    // is the address seen least recently.
+    this.opens.delete(address);
+    if (this.opens.size >= TRACKED_ADDRESSES) this.opens.delete(this.opens.keys().next().value!);
+    this.opens.set(address, [...recent, now]);
     const used = new Set(this.sockets("phone").map((phone) => (phone.deserializeAttachment() as { session: number }).session));
     let session: number;
     do {
