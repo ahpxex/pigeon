@@ -377,7 +377,7 @@ final class ClaudeTranscriptTests: XCTestCase {
         f.text(String(repeating: "长", count: 40_000))
         let w = window(f)
         let output = try XCTUnwrap(w.tool(1)?.output)
-        XCTAssertLessThanOrEqual(output.head.count, ClaudeTools.outputHead)
+        XCTAssertLessThanOrEqual(output.head.count, ToolResult.outputHead)
         XCTAssertTrue(output.head.hasPrefix("line 1\n"))
         XCTAssertTrue(output.tail?.hasSuffix("line 5000") ?? false)
         XCTAssertEqual(output.head.count + (output.tail?.count ?? 0) + output.omitted, lines.count)

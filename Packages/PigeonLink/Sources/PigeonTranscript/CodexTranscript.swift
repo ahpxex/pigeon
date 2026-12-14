@@ -187,7 +187,7 @@ public final class CodexTranscript: TranscriptReader {
         // The input says what runs: shown whole when the line had to be
         // cut or flattened, nothing in it stripped (output() is for results).
         let detail = summary.count > 120 || summary.contains("\n")
-            ? TranscriptText.clip(VisibleText.visible(summary), head: ClaudeTools.detailHead, tail: 0) : nil
+            ? TranscriptText.clip(VisibleText.visible(summary), head: ToolCall.detailHead, tail: 0) : nil
         return .tool(Link.Agent.Tool(name: name, summary: line, detail: detail, status: status,
                                      output: output.flatMap(clippedOutput)))
     }
@@ -195,7 +195,7 @@ public final class CodexTranscript: TranscriptReader {
     private static func clippedOutput(_ text: String) -> Link.Agent.Clipped? {
         let output = TranscriptText.output(text)
         guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return TranscriptText.clip(output, head: ClaudeTools.outputHead, tail: ClaudeTools.outputTail)
+        return TranscriptText.clip(output, head: ToolResult.outputHead, tail: ToolResult.outputTail)
     }
 
     /// What a command ran: the script given to `zsh -lc` (how Codex runs

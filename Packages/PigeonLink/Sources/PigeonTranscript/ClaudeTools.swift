@@ -21,25 +21,73 @@ struct ToolResult: Equatable {
     var diff: [Link.Agent.Hunk]?
 }
 
-/// Claude Code's tools, read from `tool_use` inputs and their results.
-/// Tools this doesn't know (MCP tools, new ones) show their input as JSON.
-enum ClaudeTools {
+extension ToolCall {
     static let detailHead = 4000
+
+    /// A call as shown, whichever agent made it. When the summary had to
+    /// be cut or flattened, the whole input is there to expand.
+    static func make(name: String, summary: String?, purpose: String? = nil, detail: String? = nil,
+                     input: [String: Any]) -> ToolCall {
+        let line = summary.map { TranscriptText.line($0) } ?? compactJSON(input)
+        let full = detail ?? summary.flatMap { $0.count > 120 || $0.contains("\n") ? $0 : nil }
+            ?? (summary == nil && line.count > 100 ? prettyJSON(input) : nil)
+        return ToolCall(name: TranscriptText.line(name, limit: 120), summary: line,
+                        purpose: purpose.map { TranscriptText.line($0, limit: 300) },
+                        // The input says what runs: nothing in it is
+                        // stripped or hidden (output() is for results).
+                        detail: full.map { TranscriptText.clip(VisibleText.visible($0), head: detailHead, tail: 0) })
+    }
+
+    static func compactJSON(_ input: [String: Any]) -> String {
+        guard !input.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return "" }
+        return TranscriptText.line(String(decoding: data, as: UTF8.self), limit: 200)
+    }
+
+    static func prettyJSON(_ input: [String: Any]) -> String? {
+        guard !input.isEmpty,
+              let data = try? JSONSerialization.data(
+                withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes, .prettyPrinted])
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension ToolResult {
     static let outputHead = 2500
     static let outputTail = 1000
 
+    /// The output the agent saw, cleaned and clipped (a file read gets
+    /// less room); nil when there's nothing in it.
+    static func output(_ text: String, read: Bool = false) -> Link.Agent.Clipped? {
+        let output = TranscriptText.output(text)
+        guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let (head, tail) = read ? (1200, 400) : (outputHead, outputTail)
+        return TranscriptText.clip(output, head: head, tail: tail)
+    }
+
+    /// Text and image blocks (Claude Code's and pi's look alike) as text.
+    static func text(of content: Any?) -> String {
+        if let text = content as? String { return text }
+        guard let blocks = content as? [[String: Any]] else { return "" }
+        return blocks.compactMap { block -> String? in
+            switch block["type"] as? String {
+            case "text": block["text"] as? String
+            case "image": "[Image]"
+            default: nil
+            }
+        }.joined(separator: "\n")
+    }
+}
+
+/// Claude Code's tools, read from `tool_use` inputs and their results.
+/// Tools this doesn't know (MCP tools, new ones) show their input as JSON.
+enum ClaudeTools {
     static func call(name: String, input: [String: Any]) -> ToolCall {
         let string = { (key: String) in (input[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
         func call(_ summary: String?, purpose: String? = nil, detail: String? = nil) -> ToolCall {
-            // When the line had to be cut or flattened, the whole input is
-            // there to expand.
-            let line = summary.map { TranscriptText.line($0) } ?? compactJSON(input)
-            let full = detail ?? summary.flatMap { $0.count > 120 || $0.contains("\n") ? $0 : nil }
-            return ToolCall(name: TranscriptText.line(name, limit: 120), summary: line,
-                            purpose: purpose.map { TranscriptText.line($0, limit: 300) },
-                            // The input says what runs: nothing in it is
-                            // stripped or hidden (output() is for results).
-                            detail: full.map { TranscriptText.clip(VisibleText.visible($0), head: detailHead, tail: 0) })
+            ToolCall.make(name: name, summary: summary, purpose: purpose, detail: detail, input: input)
         }
         switch name {
         case "Bash":
@@ -83,8 +131,7 @@ enum ClaudeTools {
         case "ExitPlanMode":
             return call("Plan", detail: string("plan"))
         default:
-            let summary = compactJSON(input)
-            return call(nil, detail: summary.count > 100 ? prettyJSON(input) : nil)
+            return call(nil)
         }
     }
 
@@ -94,7 +141,7 @@ enum ClaudeTools {
     static func result(name: String?, block: [String: Any], entry: Any?) -> ToolResult {
         let failed = block["is_error"] as? Bool ?? false
         let details = entry as? [String: Any]
-        let text = resultText(block["content"])
+        let text = ToolResult.text(of: block["content"])
         if !failed {
             if let diff = diff(details) { return ToolResult(failed: false, output: nil, diff: diff) }
             if name == "Agent" || name == "Task", details?["isAsync"] as? Bool == true {
@@ -102,24 +149,7 @@ enum ClaudeTools {
                 return ToolResult(failed: false, output: Link.Agent.Clipped(head: "Running in the background"))
             }
         }
-        let output = TranscriptText.output(text)
-        guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ToolResult(failed: failed, output: nil)
-        }
-        let (head, tail) = name == "Read" ? (1200, 400) : (outputHead, outputTail)
-        return ToolResult(failed: failed, output: TranscriptText.clip(output, head: head, tail: tail))
-    }
-
-    private static func resultText(_ content: Any?) -> String {
-        if let text = content as? String { return text }
-        guard let blocks = content as? [[String: Any]] else { return "" }
-        return blocks.compactMap { block -> String? in
-            switch block["type"] as? String {
-            case "text": block["text"] as? String
-            case "image": "[Image]"
-            default: nil
-            }
-        }.joined(separator: "\n")
+        return ToolResult(failed: failed, output: ToolResult.output(text, read: name == "Read"))
     }
 
     /// An edit's hunks (Edit, MultiEdit, Write over a file), or a new
@@ -135,20 +165,5 @@ enum ClaudeTools {
             return TranscriptDiff.capped(TranscriptDiff.added(content))
         }
         return nil
-    }
-
-    private static func compactJSON(_ input: [String: Any]) -> String {
-        guard !input.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes])
-        else { return "" }
-        return TranscriptText.line(String(decoding: data, as: UTF8.self), limit: 200)
-    }
-
-    private static func prettyJSON(_ input: [String: Any]) -> String? {
-        guard !input.isEmpty,
-              let data = try? JSONSerialization.data(
-                withJSONObject: input, options: [.sortedKeys, .withoutEscapingSlashes, .prettyPrinted])
-        else { return nil }
-        return String(decoding: data, as: UTF8.self)
     }
 }
