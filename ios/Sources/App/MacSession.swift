@@ -40,6 +40,8 @@ final class MacSession: ObservableObject, Identifiable {
     nonisolated let id: String
     @Published private(set) var mac: PairedMac
     @Published private(set) var status: Status = .idle
+    /// How the connection reaches the Mac while connected.
+    @Published private(set) var route: MacConnection.Route?
     @Published private(set) var tabs: [Link.TabInfo] = []
     /// Watched tabs' agent sessions (AgentChatModel).
     @Published private(set) var agentViews: [String: Link.Agent.View] = [:]
@@ -96,6 +98,7 @@ final class MacSession: ObservableObject, Identifiable {
         }
         if connection.isConnected {
             status = .connected
+            route = connection.route
             tabs = connection.tabs
         }
     }
@@ -131,10 +134,12 @@ final class MacSession: ObservableObject, Identifiable {
         while wantConnected && !Task.isCancelled && !connection.isConnected {
             status = failures == 0 ? .connecting : status
             do {
-                _ = try await MacFinder.connect(connection, macID: mac.id, hints: mac.lan,
-                                                resume: !connection.streamIDs.isEmpty)
+                let welcome = try await MacFinder.connect(connection, macID: mac.id, hints: mac.lan, relay: mac.relay,
+                                                          resume: !connection.streamIDs.isEmpty)
+                learn(welcome)
                 failures = 0
                 status = .connected
+                route = connection.route
                 tabs = connection.tabs
                 connectionIsUp()
                 return
@@ -150,10 +155,23 @@ final class MacSession: ObservableObject, Identifiable {
         }
     }
 
+    /// The Mac says which relay it's reachable through (or that it has
+    /// none): remembered, so the phone finds it there when away.
+    private func learn(_ welcome: Link.Welcome) {
+        let relay = welcome.relay.flatMap { Relay.accepts($0) ? $0 : nil }
+        guard relay != mac.relay else { return }
+        mac.relay = relay
+        var macs = MacStore.load()
+        guard let index = macs.firstIndex(where: { $0.id == mac.id }) else { return }
+        macs[index].relay = relay
+        try? MacStore.save(macs)
+    }
+
     private func handle(_ event: MacConnection.Event) {
         switch event {
         case .connected:
             status = .connected
+            route = connection.route
             connectionIsUp()
         case .tabs(let list):
             tabs = list
@@ -162,6 +180,7 @@ final class MacSession: ObservableObject, Identifiable {
         case .detached(let stream, _):
             streamForTab = streamForTab.filter { $0.value != stream }
         case .disconnected(let reason):
+            route = nil
             guard reason != nil, wantConnected else { return }
             status = .retrying(reason ?? "")
             if connectTask == nil { connectTask = Task { await connectLoop() } }

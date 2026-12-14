@@ -68,7 +68,7 @@ struct MacRow: View {
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.mac.name).font(.body)
-                StatusLine(status: session.status, tabs: session.tabs.count)
+                StatusLine(status: session.status, tabs: session.tabs.count, relayed: session.route == .relay)
             }
         }
         .padding(.vertical, 2)
@@ -78,6 +78,7 @@ struct MacRow: View {
 struct StatusLine: View {
     let status: MacSession.Status
     let tabs: Int
+    var relayed = false
 
     var body: some View {
         switch status {
@@ -86,7 +87,7 @@ struct StatusLine: View {
         case .connecting:
             Text("Connecting…").font(.caption).foregroundStyle(.secondary)
         case .connected:
-            Text(tabs == 1 ? "Connected · 1 tab" : "Connected · \(tabs) tabs")
+            Text((relayed ? "Connected via relay" : "Connected") + (tabs == 1 ? " · 1 tab" : " · \(tabs) tabs"))
                 .font(.caption).foregroundStyle(.green)
         case .retrying(let reason):
             Text("Reconnecting — \(reason)").font(.caption).foregroundStyle(.orange).lineLimit(2)

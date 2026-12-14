@@ -103,19 +103,23 @@ final class AppModel: ObservableObject {
             return
         }
         let connection = MacConnection(phoneKey: phoneKey, macKey: macKey, hello: MacSession.hello())
+        let welcome: Link.Welcome
         do {
-            _ = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan,
-                                            pairingSecret: code.secret, resume: false)
+            welcome = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan, relay: code.relay,
+                                                  pairingSecret: code.secret, resume: false)
         } catch SecureChannel.Failure.notAuthorized {
             pairing = .failed("The Mac didn't accept this code. It may have expired or been used: show a new one.")
             return
         } catch {
             pairing = .failed("Couldn't reach \(code.name): \(MacConnection.describe(error)). "
-                              + "The iPhone and the Mac need to be on the same network.")
+                              + (code.relay == nil ? "The iPhone and the Mac need to be on the same network."
+                                                   : "Check that the Mac is online and try again."))
             return
         }
 
-        let mac = PairedMac(code: code)
+        var mac = PairedMac(code: code)
+        // The Mac's own word on its relay, over the authenticated channel.
+        mac.relay = welcome.relay.flatMap { Relay.accepts($0) ? $0 : nil }
         do {
             try MacStore.storePhoneKey(phoneKey, for: mac.id)
             var macs = MacStore.load().filter { $0.id != mac.id }
