@@ -166,6 +166,21 @@ final class ClaudeTranscriptTests: XCTestCase {
         XCTAssertEqual(window(g).kinds, ["prompt:p", "tool:Bash:running", "tool:Bash:running", "tool:Bash:running"])
     }
 
+    /// Claude Code's own "assistant" messages: the filler after an
+    /// interrupted turn isn't shown, an API error is a notice.
+    func testSyntheticMessages() {
+        var f = Fixture()
+        f.prompt("p")
+        f.add(["type": "user", "message": ["role": "user", "content": [["type": "text", "text": "[Request interrupted by user]"]]]])
+        f.add(["type": "assistant", "message": ["id": "s1", "model": "<synthetic>", "role": "assistant",
+                                                "content": [["type": "text", "text": "No response requested."]]]])
+        f.prompt("again")
+        f.add(["type": "assistant", "isApiErrorMessage": true,
+               "message": ["id": "s2", "model": "<synthetic>", "role": "assistant",
+                           "content": [["type": "text", "text": "API Error: 529 Overloaded"]]]])
+        XCTAssertEqual(window(f).kinds, ["prompt:p", "notice:Interrupted", "prompt:again", "notice:API Error: 529 Overloaded"])
+    }
+
     func testPrintModePromptsArePrompts() {
         var f = Fixture()
         f.add(["type": "user", "turnOrigin": "sdk", "promptSource": "sdk", "message": ["role": "user", "content": "from -p"]])

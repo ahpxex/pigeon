@@ -211,7 +211,18 @@ public final class ClaudeTranscript: TranscriptReader {
     }
 
     private func assistant(_ entry: [String: Any]) -> [Piece] {
-        guard let blocks = (entry["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return [] }
+        let message = entry["message"] as? [String: Any]
+        guard let blocks = message?["content"] as? [[String: Any]] else { return [] }
+        if message?["model"] as? String == "<synthetic>" {
+            // Written by Claude Code, not the model: an API error is worth
+            // a notice; the rest (the "No response requested." it fills in
+            // after an interrupted turn when resuming) isn't anything said.
+            guard entry["isApiErrorMessage"] as? Bool == true else { return [] }
+            let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+                .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return [.notice(TranscriptText.cut(TranscriptText.prose(text.isEmpty ? "API error" : text),
+                                               limit: Self.noticeLimit))]
+        }
         return blocks.compactMap { block in
             switch block["type"] as? String {
             case "text":
