@@ -189,6 +189,11 @@ final class TabActivityMonitor {
             // session record cares (AgentSessions).
             break
 
+        case "transcript":
+            // The session's file is there now (pi, AgentSessions): nothing
+            // about the run changes.
+            break
+
         case "ping" where continuesSession:
             activity.lastEventAt = now
 

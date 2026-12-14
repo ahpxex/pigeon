@@ -354,8 +354,8 @@ async function agentSessions(phone: Phone, local: string) {
     await sleep(100);
   }
   const agentPort = (await Bun.file(portFile).text()).trim();
-  const fire = (event: string, source: string, input: unknown) =>
-    fetch(`http://127.0.0.1:${agentPort}/hook`, { method: "POST", body: JSON.stringify({ event, source, input }) })
+  const fire = (event: string, source: string, input: unknown, mode?: string) =>
+    fetch(`http://127.0.0.1:${agentPort}/hook`, { method: "POST", body: JSON.stringify({ event, source, input, mode }) })
       .then((response) => response.text());
   const view = () => phone.ask(`agent ${agentTab}`);
   const act = (action: unknown) => phone.ask(`act ${JSON.stringify(action)}`);
@@ -538,7 +538,7 @@ async function agentSessions(phone: Phone, local: string) {
 /// The timeline read from the agent's transcript (a synthetic Claude Code
 /// one, in a test directory the driver makes the transcript root).
 async function transcriptTimeline(
-  fire: (event: string, source: string, input: unknown) => Promise<string>,
+  fire: (event: string, source: string, input: unknown, mode?: string) => Promise<string>,
   view: () => Promise<any>,
 ) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-transcripts-")));
@@ -658,7 +658,47 @@ async function transcriptTimeline(
       JSON.stringify(kinds((state = await view()).timeline))
         === JSON.stringify(["prompt:count the files", "tool:Shell:done", "prompt:count them again"])),
       JSON.stringify(state?.timeline));
+
+    // pi: its extension reports from pi itself. In a directory pi has
+    // never been used in, the folder for the session's file is made with
+    // the first message, after the run was reported; the extension says
+    // so once the file is there.
+    const piRoot = join(base, "pi-sessions");
+    mkdirSync(piRoot, { recursive: true });
+    await driver("POST", "/mobile/transcripts", { agent: "pi", root: piRoot });
+    const piSession = crypto.randomUUID();
+    const piFolder = join(piRoot, "--tmp-e2e--");
+    const piFile = join(piFolder, `2026-12-14T08-30-00-123Z_${piSession}.jsonl`);
+    const pi = (event: string, fields: Record<string, unknown> = {}) =>
+      fire(event, "pi", { session_id: piSession, transcript_path: piFile, ...fields }, "direct");
+    check("pi's run is reported", (await pi("busy", { prompt: "fix the typo" })) === "200");
+    check("…its file's folder isn't there yet, so it isn't taken", !(await sessions()).includes(piFile));
+    let piLast: string | null = null;
+    const piEntry = (fields: Record<string, unknown>) => {
+      const id = crypto.randomUUID().slice(0, 8);
+      appendFileSync(piFile, JSON.stringify({ ...fields, id, parentId: piLast, timestamp: "2026-12-14T08:30:00.000Z" }) + "\n");
+      piLast = id;
+    };
+    mkdirSync(piFolder);
+    appendFileSync(piFile, JSON.stringify({ type: "session", version: 3, id: piSession, cwd: "/tmp/e2e" }) + "\n");
+    piEntry({ type: "message", message: { role: "user", content: "fix the typo" } });
+    check("the file's arrival is reported", (await pi("transcript")) === "200");
+    check("…and then it's taken", (await sessions()).includes(piFile));
+    check("pi's timeline reaches the phone", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline)) === JSON.stringify(["prompt:fix the typo"])),
+      JSON.stringify(state?.timeline));
+    piEntry({ type: "message", message: { role: "assistant", stopReason: "toolUse", content: [
+      { type: "toolCall", id: "call_1", name: "edit", arguments: { path: "a.txt", edits: [] } },
+    ] } });
+    piEntry({ type: "message", message: { role: "toolResult", toolCallId: "call_1", toolName: "edit", isError: false,
+      content: [{ type: "text", text: "Successfully replaced 1 block(s)." }],
+      details: { patch: "--- a.txt\n+++ a.txt\n@@ -1,1 +1,1 @@\n-teh\n+the\n" } } });
+    check("what pi appends follows, an edit as its diff", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline)) === JSON.stringify(["prompt:fix the typo", "tool:edit:done"])
+        && JSON.stringify(state.timeline[1].content.tool.diff?.[0]?.lines) === JSON.stringify(["-teh", "+the"])),
+      JSON.stringify(state?.timeline));
   } finally {
+    await driver("POST", "/mobile/transcripts", { agent: "pi", root: null });
     await driver("POST", "/mobile/transcripts", { agent: "codex", root: null });
     await driver("POST", "/mobile/transcripts", { root: previousRoot });
     rmSync(base, { recursive: true, force: true });

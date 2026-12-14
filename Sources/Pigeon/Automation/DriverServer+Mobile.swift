@@ -15,10 +15,11 @@ import PigeonTranscript
 ///   GET  /mobile/transcripts -> {root, roots: {<agent>: path}, sessions: {<surface>: path|null}}
 ///                              the transcript each agent session reads from;
 ///                              root is Claude Code's
-///   POST /mobile/transcripts <- {agent?: "claude-code"|"codex", root: path|null}
+///   POST /mobile/transcripts <- {agent?: "claude-code"|"codex"|"pi", root: path|null}
 ///                              where that agent's transcripts may be read
 ///                              from (null: the real ~/.claude/projects,
-///                              ~/.codex/sessions); in memory only
+///                              ~/.codex/sessions, ~/.pi/agent/sessions);
+///                              in memory only
 extension DriverServer {
     @MainActor
     func handleMobileRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
@@ -59,7 +60,7 @@ extension DriverServer {
             guard let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any],
                   json.keys.contains("root"),
                   let format = TranscriptFormat(rawValue: json["agent"] as? String ?? "claude-code")
-            else { return LocalHTTP.Response(status: 400, error: "expected {agent?: claude-code|codex, root: path|null}") }
+            else { return LocalHTTP.Response(status: 400, error: "expected {agent?: claude-code|codex|pi, root: path|null}") }
             AgentSessions.transcriptRoots[format] = (json["root"] as? String).map { URL(fileURLWithPath: $0) }
                 ?? format.defaultRoot()
             return LocalHTTP.Response(json: Self.transcriptState())

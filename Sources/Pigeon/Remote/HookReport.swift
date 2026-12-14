@@ -5,7 +5,8 @@ import Foundation
 /// the reporter script) or pi's extension payload, plus the event and
 /// source Pigeon's hook command named.
 struct HookReport {
-    /// busy | idle | ping | attention
+    /// busy | idle | ping | attention | subagent | transcript (pi: the
+    /// session file it named earlier now exists — its folder didn't)
     let event: String
     /// pi | claude-code | codex
     let source: String?
@@ -45,11 +46,11 @@ struct HookReport {
     /// subagent (SubagentStop): the subagent that finished.
     let agentID: String?
     /// Where the host keeps the conversation's transcript (Claude Code,
-    /// Codex: `transcript_path`). As reported — anyone could send it;
+    /// Codex, pi's extension: `transcript_path`). As reported — anyone could send it;
     /// AgentSessions decides whether it may be read.
     let transcriptPath: String?
 
-    static let events: Set<String> = ["busy", "idle", "ping", "attention", "subagent"]
+    static let events: Set<String> = ["busy", "idle", "ping", "attention", "subagent", "transcript"]
     private static let selfStartedEnvelopes = ["<task-notification>", "<agent-message "]
 
     init?(json: [String: Any]) {

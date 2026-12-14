@@ -6,7 +6,7 @@ import Foundation
 extension ActivityHooks {
     /// Bumped whenever the script or extension changes; installed copies
     /// without the current marker are rewritten on launch.
-    static let reporterVersionMarker = "pigeon-activity-v6"
+    static let reporterVersionMarker = "pigeon-activity-v7"
 
     /// `pigeon-activity <event> <source> [hook-input.json]`
     ///
@@ -27,10 +27,11 @@ extension ActivityHooks {
     /// decision. Printing nothing leaves the host's own prompt in charge.
     static let reporterScript = """
         #!/bin/sh
-        # pigeon-activity-v6
-        # (supersedes pigeon-activity-v5, pigeon-activity-v4 and
-        # pigeon-activity-v3: older Pigeon builds look for those markers and
-        # must keep accepting this script instead of rewriting it)
+        # pigeon-activity-v7
+        # (supersedes pigeon-activity-v6, pigeon-activity-v5,
+        # pigeon-activity-v4 and pigeon-activity-v3: older Pigeon builds look
+        # for those markers and must keep accepting this script instead of
+        # rewriting it)
         # pigeon-activity — installed by Pigeon (Settings → Agent).
         # Reports coding-agent state to the Pigeon tab that launched the
         # agent. Called as:
@@ -92,15 +93,19 @@ extension ActivityHooks {
 
     static let piExtensionSource = #"""
         import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+        import { existsSync } from "node:fs";
+        import { dirname } from "node:path";
 
-        // pigeon-activity-v6
-        // (supersedes pigeon-activity-v5, pigeon-activity-v4 and
-        // pigeon-activity-v3: older Pigeon builds look for those markers and
-        // must keep accepting this file instead of rewriting it)
+        // pigeon-activity-v7
+        // (supersedes pigeon-activity-v6, pigeon-activity-v5,
+        // pigeon-activity-v4 and pigeon-activity-v3: older Pigeon builds look
+        // for those markers and must keep accepting this file instead of
+        // rewriting it)
         // pigeon-activity — installed by Pigeon (Settings → Agent).
         // Reports pi's run state to the Pigeon tab that launched it: the
         // sidebar spinner, the message outline, the final reply of each
-        // run, and when pi is waiting on the user. No-op outside Pigeon
+        // run, when pi is waiting on the user, and which session file holds
+        // the conversation (the phone's timeline). No-op outside Pigeon
         // (no PIGEON_* environment).
         export default function (pi: ExtensionAPI) {
           const port = process.env.PIGEON_AGENT_PORT;
@@ -108,7 +113,35 @@ extension ActivityHooks {
           const surface = process.env.PIGEON_SURFACE_ID;
           if (!port || !token || !surface) return;
 
-          const report = async (event: string, fields: Record<string, unknown> = {}) => {
+          // The session the report is about. Older pi builds may lack the
+          // session manager; reports go out without it.
+          const session = (ctx: any): Record<string, unknown> => {
+            try {
+              const manager = ctx?.sessionManager;
+              const id = manager?.getSessionId?.();
+              const file = manager?.getSessionFile?.();
+              return {
+                ...(typeof id === "string" && id ? { session_id: id } : {}),
+                ...(typeof file === "string" && file ? { transcript_path: file } : {}),
+              };
+            } catch {
+              return {};
+            }
+          };
+
+          // pi writes a session's file with its first message, after the
+          // run has started (and been reported). In a directory pi has
+          // never been used in, the folder for its sessions doesn't exist
+          // yet either, so Pigeon can't take the path until it does; it is
+          // reported again once the file is there.
+          let waitingForFile: string | undefined;
+
+          const report = async (event: string, ctx: any, fields: Record<string, unknown> = {}) => {
+            const about = session(ctx);
+            const file = about.transcript_path as string | undefined;
+            if (event !== "transcript") {
+              waitingForFile = file && !existsSync(dirname(file)) ? file : undefined;
+            }
             try {
               const response = await fetch(`http://127.0.0.1:${port}/activity`, {
                 method: "POST",
@@ -118,7 +151,7 @@ extension ActivityHooks {
                   "X-Pigeon-Reporter": String(process.pid),
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ ...fields, event, source: "pi" }),
+                body: JSON.stringify({ ...about, ...fields, event, source: "pi" }),
                 signal: AbortSignal.timeout(2000),
               });
               if (!response.ok) throw new Error(`Pigeon returned ${response.status}`);
@@ -142,10 +175,17 @@ extension ActivityHooks {
 
           // Returning the promise makes pi await delivery before it moves
           // to the next lifecycle event.
-          pi.on("session_start", () => report("ping"));
-          pi.on("before_agent_start", (event) => {
+          pi.on("session_start", (_event, ctx) => report("ping", ctx));
+          pi.on("before_agent_start", (event, ctx) => {
             lastReply = undefined;
-            return report("busy", { prompt: event.prompt });
+            return report("busy", ctx, { prompt: event.prompt });
+          });
+          // The prompt is written when its message ends, after this
+          // extension hears of it; the next message starts after that.
+          pi.on("message_start", (_event, ctx) => {
+            if (!waitingForFile || !existsSync(waitingForFile)) return;
+            waitingForFile = undefined;
+            return report("transcript", ctx);
           });
           pi.on("message_end", (event) => {
             if (event.message?.role !== "assistant") return;
@@ -154,12 +194,12 @@ extension ActivityHooks {
           });
           // agent_settled (not agent_end): pi may auto-retry or compact
           // and continue — settled is the "really done" signal.
-          pi.on("agent_settled", () => report("idle", { reply: lastReply }));
+          pi.on("agent_settled", (_event, ctx) => report("idle", ctx, { reply: lastReply }));
           // A blocking extension prompt (select/confirm/input) is waiting
           // on the user; its end means work continues.
-          pi.on("ui_prompt_start", () => report("attention", { message: "pi is waiting for your answer" }));
-          pi.on("ui_prompt_end", () => report("attention", { cleared: true }));
-          pi.on("session_shutdown", () => report("idle", { ended: true }));
+          pi.on("ui_prompt_start", (_event, ctx) => report("attention", ctx, { message: "pi is waiting for your answer" }));
+          pi.on("ui_prompt_end", (_event, ctx) => report("attention", ctx, { cleared: true }));
+          pi.on("session_shutdown", (_event, ctx) => report("idle", ctx, { ended: true }));
         }
         """#
 }

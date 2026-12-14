@@ -195,6 +195,29 @@ func activityHooksTests(_ t: Harness) {
         t.check(!FileManager.default.fileExists(atPath: at.piExtension.path), "pi untouched")
     }
 
+    // Older Pigeon builds share these files and rewrite any copy that
+    // lacks their own marker, so every earlier marker must stay, spelled
+    // out in full (they check by substring).
+    t.test("installed files keep every earlier version's marker") {
+        let current = Int(Hooks.reporterVersionMarker.split(separator: "v").last ?? "") ?? 0
+        t.check(current >= 7, "marker parses")
+        for (name, text) in [("reporter", Hooks.reporterScript), ("pi extension", Hooks.piExtensionSource)] {
+            for version in 3...current {
+                t.check(text.contains("pigeon-activity-v\(version)"), "\(name) keeps pigeon-activity-v\(version)")
+            }
+        }
+    }
+
+    t.test("pi extension reports its session and file") {
+        let home = try ScratchHome()
+        let at = Hooks.Location(home: home.url)
+        try Hooks.install(.pi, at: at)
+        let installed = try String(contentsOf: at.piExtension, encoding: .utf8)
+        t.check(installed.contains("getSessionId") && installed.contains("getSessionFile"), "session fields")
+        t.check(installed.contains(#"report("transcript", ctx)"#), "file reported once it exists")
+        t.check(Hooks.isInstalled(.pi, at: at), "current")
+    }
+
     t.test("codex install enables the feature flag and respects false") {
         let home = try ScratchHome()
         let at = Hooks.Location(home: home.url)

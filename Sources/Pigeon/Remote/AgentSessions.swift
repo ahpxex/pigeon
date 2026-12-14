@@ -249,6 +249,13 @@ final class AgentSessions {
             }
             return
 
+        case "transcript":
+            // pi names its session file before writing it, and in a
+            // directory it has never been used in, the file's folder is
+            // made with the first message too: the path couldn't be taken
+            // then. This report says the file is there — taken above.
+            break
+
         case "attention":
             if report.attentionCleared {
                 session.attention = nil

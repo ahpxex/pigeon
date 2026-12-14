@@ -11,6 +11,9 @@
 //   POST /hook {event, source, input, id?, mode?} → the reporter's stdout
 //   POST /kill {id}                               → kill that running hook
 //
+// `mode: "direct"` reports the way pi's extension does: from this process
+// itself, straight to Pigeon (no reporter script, so any event name).
+//
 // `mode: "nested"` fires the hook from an agent this one runs as a tool —
 // Claude Code running `claude -p`: a child process (this script with
 // --run-hook) that inherits the tab's environment and runs the reporter
@@ -74,6 +77,20 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const body = (await request.json().catch(() => ({}))) as Record<string, any>;
     if (url.pathname === "/hook") {
+      if (body.mode === "direct") {
+        const env = process.env;
+        const response = await fetch(`http://127.0.0.1:${env.PIGEON_AGENT_PORT}/activity`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.PIGEON_AGENT_TOKEN}`,
+            "X-Pigeon-Surface": env.PIGEON_SURFACE_ID ?? "",
+            "X-Pigeon-Reporter": String(process.pid),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ...(body.input ?? {}), event: body.event, source: body.source }),
+        }).catch(() => undefined);
+        return new Response(String(response?.status ?? 0));
+      }
       if (body.mode === "orphan") {
         const dir = mkdtempSync(join(tmpdir(), "pigeon-orphan-"));
         const input = join(dir, "input.json");
