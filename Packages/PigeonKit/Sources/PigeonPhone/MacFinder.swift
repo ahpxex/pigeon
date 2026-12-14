@@ -80,28 +80,100 @@ public enum MacFinder {
         }
     }
 
-    /// Connect over the first endpoint that works. Only a refusal stops
-    /// the search: it arrives inside the Welcome, after a handshake only
-    /// the real Mac (holding its key) can complete, so another path to it
-    /// would say the same. Anything else from an endpoint (a failed or
-    /// garbled handshake, a closed connection) may be an impostor
-    /// answering for the Mac's id, so the next candidate is tried.
-    public static func connect(_ connection: MacConnection, macID: String, hints: [String],
-                               pairingSecret: Data? = nil, resume: Bool) async throws -> Link.Welcome {
-        let candidates = await endpoints(macID: macID, hints: hints)
-        guard !candidates.isEmpty else { throw MacConnection.Failure("Mac not found on this network") }
-        var lastError: Error = MacConnection.Failure("Mac not found on this network")
-        for endpoint in candidates {
-            do {
-                return try await connection.connect(to: endpoint, pairingSecret: pairingSecret, resume: resume,
-                                                    timeout: 4)
-            } catch SecureChannel.Failure.refused(let reason) {
-                throw SecureChannel.Failure.refused(reason)
-            } catch {
-                lastError = error
+    /// How long the paths on this network get before the relay is tried
+    /// too: on the Mac's network they connect in milliseconds, and the
+    /// relay is the slower path.
+    public static let relayHeadStart: TimeInterval = 1.2
+
+    /// Connect over the first path that works: the Mac's endpoints on this
+    /// network (`endpoints`), and after `relayHeadStart` the relay when
+    /// the Mac has one. Paths are opened side by side, but only one
+    /// handshake at a time reaches the Mac, in the order the paths opened:
+    /// a second one would take over the device's link (and its resume
+    /// state) on the Mac.
+    ///
+    /// Only a refusal stops the search: it arrives inside the Welcome,
+    /// after a handshake only the real Mac (holding its key) can complete,
+    /// so another path to it would say the same. Anything else from a path
+    /// (a failed or garbled handshake, a closed connection) may be an
+    /// impostor answering for the Mac's id, so the next one is tried.
+    ///
+    /// `browse: false` skips Bonjour (tests that want the relay or a
+    /// given address).
+    public static func connect(_ connection: MacConnection, macID: String, hints: [String], relay: URL? = nil,
+                               pairingSecret: Data? = nil, resume: Bool,
+                               browse: Bool = true) async throws -> Link.Welcome {
+        let macKey = connection.macKey.rawRepresentation
+        let (paths, opener) = open(macID: macID, hints: hints, relay: relay, macKey: macKey, browse: browse)
+        var nearby: Error?
+        var relayed: Error?
+        defer {
+            // Paths still opening, or opened and not used, are closed.
+            opener.cancel()
+            Task { for await path in paths { if case .opened(let transport, _) = path { transport.close() } } }
+        }
+        for await path in paths {
+            switch path {
+            case .failed(let error, let route):
+                if route == .relay { relayed = error } else { nearby = error }
+            case .opened(let transport, let route):
+                do {
+                    return try await connection.connect(over: transport, route: route, pairingSecret: pairingSecret,
+                                                        resume: resume, timeout: 4)
+                } catch SecureChannel.Failure.refused(let reason) {
+                    throw SecureChannel.Failure.refused(reason)
+                } catch {
+                    if route == .relay { relayed = error } else { nearby = error }
+                }
             }
         }
-        throw lastError
+        let here = nearby.map(MacConnection.describe) ?? "Mac not found on this network"
+        guard let relayed else { throw MacConnection.Failure(here) }
+        throw MacConnection.Failure("\(here); through the relay: \(MacConnection.describe(relayed))")
+    }
+
+    enum Path {
+        case opened(LinkTransport, MacConnection.Route)
+        case failed(Error, MacConnection.Route)
+    }
+
+    /// Opens every path to the Mac, yielding each as it opens (or fails).
+    static func open(macID: String, hints: [String], relay: URL?, macKey: Data,
+                     browse: Bool) -> (AsyncStream<Path>, Task<Void, Never>) {
+        let (paths, yield) = AsyncStream<Path>.makeStream()
+        let opener = Task {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    let candidates = browse
+                        ? await endpoints(macID: macID, hints: hints)
+                        : hints.compactMap(endpoint(hostPort:))
+                    if candidates.isEmpty {
+                        yield.yield(.failed(MacConnection.Failure("Mac not found on this network"), .direct))
+                    }
+                    for candidate in candidates {
+                        guard !Task.isCancelled else { return }
+                        do {
+                            yield.yield(.opened(try await FramedTCPTransport.connect(to: candidate, timeout: 4), .direct))
+                        } catch {
+                            yield.yield(.failed(error, .direct))
+                        }
+                    }
+                }
+                if let relay {
+                    group.addTask {
+                        do {
+                            try await Task.sleep(nanoseconds: UInt64(relayHeadStart * 1_000_000_000))
+                            yield.yield(.opened(try await RelayTransport.connect(relay: relay, macKey: macKey), .relay))
+                        } catch is CancellationError {
+                        } catch {
+                            yield.yield(.failed(error, .relay))
+                        }
+                    }
+                }
+            }
+            yield.finish()
+        }
+        return (paths, opener)
     }
 }
 

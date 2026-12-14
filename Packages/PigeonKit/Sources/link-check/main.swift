@@ -18,6 +18,12 @@ import PigeonReplica
 //   find <url>                   where MacFinder finds the code's Mac
 //                                (Bonjour by id, then the code's addresses)
 //   findconnect <url>            reconnect through MacFinder, as the app does
+//                                (with the relay the Mac last reported)
+//   relaypair <url>              pair through the code's relay only
+//   relayconnect [resume]        reconnect through the relay the Mac
+//                                last reported (Welcome.relay) only
+//   relaystranger                connect through the relay with a key the
+//                                Mac never saw
 //   silent <host:port>           handshake with something that never answers
 //   stranger                     connect with a key the Mac never saw
 //   otherkernel <version>        connect with the paired keys, claiming a
@@ -61,7 +67,10 @@ final class StandIn: @unchecked Sendable {
     let hello = Link.Hello(app: "link-check", device: "link-check",
                            ghostty: ReplicaTerminal.kernelVersion, snapshotFormat: 1)
     var connection: MacConnection?
+    /// The Mac's address on this network, when paired over one.
     var host: NWEndpoint?
+    /// The relay the Mac last said it's reachable through.
+    var relay: URL?
     var errors: [String] = []
     /// Agent updates received, per tab.
     var agentUpdates: [String: Int] = [:]
@@ -74,12 +83,21 @@ final class StandIn: @unchecked Sendable {
 
     func paired() throws -> (MacConnection, NWEndpoint) {
         guard let pair = locked({ connection.flatMap { c in host.map { (c, $0) } } }) else {
-            throw DriverError("pair first")
+            throw DriverError("pair over the network first")
         }
         return pair
     }
 
-    func adopt(_ connection: MacConnection, host: NWEndpoint) {
+    func current() throws -> MacConnection {
+        guard let connection = locked({ connection }) else { throw DriverError("pair first") }
+        return connection
+    }
+
+    func learned(_ welcome: Link.Welcome) {
+        locked { relay = welcome.relay }
+    }
+
+    func adopt(_ connection: MacConnection, host: NWEndpoint?) {
         // The checks look at streams the Mac didn't resume: they must be
         // gone, not quietly attached again.
         connection.reattachLostStreams = false
@@ -139,8 +157,42 @@ for await line in lines {
             let connection = MacConnection(phoneKey: phone.phoneKey, macKey: macKey, hello: phone.hello)
             let welcome = try await connection.connect(to: target, pairingSecret: code.secret, resume: false)
             phone.adopt(connection, host: target)
+            phone.learned(welcome)
             emit(["ok": true, "mac": welcome.mac, "ghostty": welcome.ghostty,
+                  "relay": welcome.relay?.absoluteString ?? NSNull(),
                   "phone": phone.phoneKey.publicKey.rawRepresentation.base64EncodedString()])
+
+        case "relaypair":
+            guard words.count == 2, let url = URL(string: String(words[1])) else { throw DriverError("relaypair <url>") }
+            let code = try PairingCode(url: url)
+            guard let relay = code.relay else { throw DriverError("the code names no relay") }
+            let macKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: code.macKey)
+            let connection = MacConnection(phoneKey: phone.phoneKey, macKey: macKey, hello: phone.hello)
+            let welcome = try await MacFinder.connect(connection, macID: code.macID, hints: [], relay: relay,
+                                                      pairingSecret: code.secret, resume: false, browse: false)
+            phone.adopt(connection, host: nil)
+            phone.learned(welcome)
+            emit(["ok": true, "mac": welcome.mac, "route": connection.route?.rawValue ?? NSNull(),
+                  "relay": welcome.relay?.absoluteString ?? NSNull(),
+                  "phone": phone.phoneKey.publicKey.rawRepresentation.base64EncodedString()])
+
+        case "relayconnect":
+            let connection = try phone.current()
+            guard let relay = phone.locked({ phone.relay }) else { throw DriverError("the Mac reported no relay") }
+            let welcome = try await MacFinder.connect(connection, macID: PairingCode.macID(for: connection.macKey.rawRepresentation),
+                                                      hints: [], relay: relay,
+                                                      resume: words.count >= 2 && words[1] == "resume", browse: false)
+            phone.learned(welcome)
+            emit(["ok": true, "route": connection.route?.rawValue ?? NSNull(), "resumed": welcome.resumed.map(Int.init)])
+
+        case "relaystranger":
+            let connection = try phone.current()
+            guard let relay = phone.locked({ phone.relay }) else { throw DriverError("the Mac reported no relay") }
+            let transport = try await RelayTransport.connect(relay: relay, macKey: connection.macKey.rawRepresentation)
+            _ = try await MacConnection.probe(over: transport, macKey: connection.macKey,
+                                              phoneKey: Curve25519.KeyAgreement.PrivateKey(),
+                                              pairingSecret: nil, hello: phone.hello)
+            emit(["ok": true])
 
         case "find":
             guard words.count == 2, let url = URL(string: String(words[1])) else { throw DriverError("find <url>") }
@@ -154,10 +206,13 @@ for await line in lines {
             // MacFinder (Bonjour by id, then the code's addresses).
             guard words.count == 2, let url = URL(string: String(words[1])) else { throw DriverError("findconnect <url>") }
             let code = try PairingCode(url: url)
-            let connection = try phone.paired().0
+            let connection = try phone.current()
             let started = Date()
-            let welcome = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan, resume: true)
-            emit(["ok": true, "mac": welcome.mac, "seconds": Date().timeIntervalSince(started)])
+            let welcome = try await MacFinder.connect(connection, macID: code.macID, hints: code.lan,
+                                                      relay: phone.locked({ phone.relay }), resume: true)
+            phone.learned(welcome)
+            emit(["ok": true, "mac": welcome.mac, "seconds": Date().timeIntervalSince(started),
+                  "route": connection.route?.rawValue ?? NSNull()])
 
         case "silent":
             // A handshake with something that accepts the connection and
@@ -165,7 +220,7 @@ for await line in lines {
             guard words.count == 2, let endpoint = MacFinder.endpoint(hostPort: String(words[1])) else {
                 throw DriverError("silent <host:port>")
             }
-            let (connection, _) = try phone.paired()
+            let connection = try phone.current()
             let started = Date()
             do {
                 _ = try await MacConnection.probe(endpoint, macKey: connection.macKey, phoneKey: phone.phoneKey,
@@ -203,16 +258,17 @@ for await line in lines {
         case "connect":
             let (connection, host) = try phone.paired()
             let welcome = try await connection.connect(to: host, resume: words.count >= 2 && words[1] == "resume")
-            emit(["ok": true, "resumed": welcome.resumed.map(Int.init)])
+            phone.learned(welcome)
+            emit(["ok": true, "resumed": welcome.resumed.map(Int.init), "relay": welcome.relay?.absoluteString ?? NSNull()])
 
         case "attach":
             guard words.count == 3, let id = UInt32(words[1]) else { throw DriverError("attach <stream> <tab>") }
-            try await phone.paired().0.attach(tab: String(words[2]), as: id)
+            try await phone.current().attach(tab: String(words[2]), as: id)
             emit(["ok": true])
 
         case "detach", "resync":
             guard words.count == 2, let id = UInt32(words[1]) else { throw DriverError("\(command) <stream>") }
-            let connection = try phone.paired().0
+            let connection = try phone.current()
             if command == "detach" {
                 try await connection.detach(stream: id)
             } else {
@@ -222,7 +278,7 @@ for await line in lines {
 
         case "verify":
             guard words.count == 2, let id = UInt32(words[1]) else { throw DriverError("verify <stream>") }
-            let connection = try phone.paired().0
+            let connection = try phone.current()
             await waitQuiet(connection, stream: id)
             guard let (tab, seqBefore) = try connection.withStream(id, { stream -> (String, UInt64) in
                 if let failure = stream.failure { throw DriverError(failure) }
@@ -249,18 +305,18 @@ for await line in lines {
             guard let text = try JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed) as? String
             else { throw DriverError("text must be a JSON string") }
             let tab = String(words[1])
-            try await phone.paired().0.send(command == "type" ? .text(tab: tab, text: text) : .paste(tab: tab, text: text))
+            try await phone.current().send(command == "type" ? .text(tab: tab, text: text) : .paste(tab: tab, text: text))
             emit(["ok": true])
 
         case "key":
             guard words.count >= 3 else { throw DriverError("key <tab> <name> [mods]") }
             let mods = Link.Key.Mods(rawValue: words.count >= 4 ? UInt8(words[3]) ?? 0 : 0)
-            try await phone.paired().0.send(.key(tab: String(words[1]), key: Link.Key(String(words[2]), mods: mods)))
+            try await phone.current().send(.key(tab: String(words[1]), key: Link.Key(String(words[2]), mods: mods)))
             emit(["ok": true])
 
         case "select":
             guard words.count == 2 else { throw DriverError("select <tab>") }
-            try await phone.paired().0.send(.select(tab: String(words[1])))
+            try await phone.current().send(.select(tab: String(words[1])))
             emit(["ok": true])
 
         case "drop":
@@ -269,12 +325,12 @@ for await line in lines {
 
         case "ack":
             let seconds = words.count >= 2 ? Double(words[1]) ?? 0 : 0
-            try phone.paired().0.ackInterval = seconds > 0 ? seconds : 0.05
+            try phone.current().ackInterval = seconds > 0 ? seconds : 0.05
             emit(["ok": true])
 
         case "stats":
             guard words.count == 2, let id = UInt32(words[1]) else { throw DriverError("stats <stream>") }
-            guard let stats: [String: Any] = try phone.paired().0.withStream(id, { s in
+            guard let stats: [String: Any] = try phone.current().withStream(id, { s in
                 ["ok": true, "frames": s.frames, "snapshots": s.snapshots, "bytes": s.bytes,
                  "lastSeq": Int(s.lastSeq), "closed": s.closed, "detached": s.detached ?? NSNull(),
                  "maxUnacked": s.maxUnacked, "failure": s.failure ?? NSNull()]
@@ -295,7 +351,7 @@ for await line in lines {
 
         case "watch", "unwatch":
             guard words.count == 2 else { throw DriverError("\(command) <tab>") }
-            let connection = try phone.paired().0
+            let connection = try phone.current()
             if command == "watch" {
                 try await connection.watch(tab: String(words[1]))
             } else {
@@ -306,7 +362,7 @@ for await line in lines {
         case "agent":
             guard words.count == 2 else { throw DriverError("agent <tab>") }
             let tab = String(words[1])
-            let connection = try phone.paired().0
+            let connection = try phone.current()
             let view = connection.agentView(tab: tab)
             var result: [String: Any] = ["ok": true, "updates": phone.locked { phone.agentUpdates[tab] ?? 0 }]
             if let view {
@@ -325,7 +381,7 @@ for await line in lines {
                 throw DriverError("act <json action>")
             }
             let action = try JSONDecoder().decode(Link.Agent.Action.self, from: Data(json.utf8))
-            let refusal = try await phone.paired().0.perform(action)
+            let refusal = try await phone.current().perform(action)
             emit(["ok": true, "refusal": refusal ?? NSNull()])
 
         case "quit":

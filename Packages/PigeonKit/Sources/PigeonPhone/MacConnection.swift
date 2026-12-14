@@ -68,6 +68,14 @@ public final class MacConnection: @unchecked Sendable {
         public init(_ description: String) { self.description = description }
     }
 
+    /// How a connection reaches the Mac.
+    public enum Route: String, Sendable {
+        /// Straight to the Mac (the same network, or a VPN).
+        case direct
+        /// Through the relay (`RelayTransport`).
+        case relay
+    }
+
     public let phoneKey: Curve25519.KeyAgreement.PrivateKey
     public let macKey: Curve25519.KeyAgreement.PublicKey
 
@@ -88,6 +96,7 @@ public final class MacConnection: @unchecked Sendable {
     /// Agent actions waiting for the Mac's answer, by action id.
     private var actions: [UInt32: CheckedContinuation<String?, Error>] = [:]
     private var nextActionID: UInt32 = 1
+    private var _route: Route?
 
     public init(phoneKey: Curve25519.KeyAgreement.PrivateKey, macKey: Curve25519.KeyAgreement.PublicKey,
                 hello: Link.Hello) {
@@ -116,6 +125,8 @@ public final class MacConnection: @unchecked Sendable {
 
     public var tabs: [Link.TabInfo] { locked { _tabs } }
     public var isConnected: Bool { locked { channel != nil } }
+    /// How the current connection reaches the Mac (nil: not connected).
+    public var route: Route? { locked { channel == nil ? nil : _route } }
     public var streamIDs: [UInt32] { locked { Array(streams.keys).sorted() } }
 
     /// Read (or update the screen of) one stream under the lock. Keep it
@@ -139,6 +150,15 @@ public final class MacConnection: @unchecked Sendable {
     public func connect(to endpoint: NWEndpoint, pairingSecret: Data? = nil, resume: Bool,
                         timeout: TimeInterval = 5) async throws -> Link.Welcome {
         let transport = try await FramedTCPTransport.connect(to: endpoint, timeout: timeout)
+        return try await connect(over: transport, route: .direct, pairingSecret: pairingSecret, resume: resume,
+                                 timeout: timeout)
+    }
+
+    /// The same over a transport that is already open (closed if the
+    /// handshake fails).
+    @discardableResult
+    public func connect(over transport: LinkTransport, route: Route, pairingSecret: Data? = nil, resume: Bool,
+                        timeout: TimeInterval = 5) async throws -> Link.Welcome {
         var hello = locked { self.hello }
         if resume {
             hello.resume = locked {
@@ -152,6 +172,7 @@ public final class MacConnection: @unchecked Sendable {
         let (generation, lost, orphaned): (Int, [Stream], [CheckedContinuation<String?, Error>]) = locked {
             self.channel?.close()
             self.channel = channel
+            self._route = route
             self.generation += 1
             // Actions sent on the connection this one replaces get no
             // answer.
@@ -185,6 +206,13 @@ public final class MacConnection: @unchecked Sendable {
                              phoneKey: Curve25519.KeyAgreement.PrivateKey, pairingSecret: Data?,
                              hello: Link.Hello, timeout: TimeInterval = 5) async throws -> Link.Welcome {
         let transport = try await FramedTCPTransport.connect(to: endpoint, timeout: timeout)
+        return try await probe(over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret,
+                               hello: hello, timeout: timeout)
+    }
+
+    public static func probe(over transport: LinkTransport, macKey: Curve25519.KeyAgreement.PublicKey,
+                             phoneKey: Curve25519.KeyAgreement.PrivateKey, pairingSecret: Data?,
+                             hello: Link.Hello, timeout: TimeInterval = 5) async throws -> Link.Welcome {
         let (channel, welcome) = try await handshake(
             over: transport, macKey: macKey, phoneKey: phoneKey, pairingSecret: pairingSecret, hello: hello,
             timeout: timeout)
@@ -195,7 +223,7 @@ public final class MacConnection: @unchecked Sendable {
     /// The Noise handshake, given up after `timeout`: whatever answered on
     /// this endpoint (possibly not the Mac: Bonjour names can be claimed by
     /// anyone) must not keep the phone waiting.
-    static func handshake(over transport: FramedTCPTransport, macKey: Curve25519.KeyAgreement.PublicKey,
+    static func handshake(over transport: LinkTransport, macKey: Curve25519.KeyAgreement.PublicKey,
                           phoneKey: Curve25519.KeyAgreement.PrivateKey, pairingSecret: Data?,
                           hello: Link.Hello, timeout: TimeInterval) async throws -> (SecureChannel, Link.Welcome) {
         try await withThrowingTaskGroup(of: (SecureChannel, Link.Welcome)?.self) { group in
@@ -434,6 +462,7 @@ public final class MacConnection: @unchecked Sendable {
     public static func describe(_ error: Error) -> String {
         if let failure = error as? SecureChannel.Failure { return failure.description }
         if let closed = error as? LinkTransportClosed { return closed.reason }
+        if let failure = error as? Relay.Failure { return failure.description }
         return "\(error)"
     }
 }
