@@ -86,6 +86,7 @@ Sources/Pigeon/
 │   └── TerminalBroadcast.swift # 一个 tab 的内核变更流扇出给多个观看者（各自队列 + 各自快照）
 ├── Mobile/                  # iPhone 链路（见"手机端"）
 │   ├── MobileService.swift  #   NWListener + Bonjour、配对码、握手准入、开关
+│   ├── MobileService+Relay.swift # 中继的座位（RelaySeat）跟随设置/开关/配对；设置、driver override
 │   ├── MobileLink.swift     #   一台手机的连接：按 tab 的帧流、流控窗口、断线续传
 │   ├── MobileIdentity.swift #   Mac 的 X25519 身份与已配对设备（0600 文件）
 │   ├── MobileTabFeed.swift  #   推给手机的 tab 列表（变化驱动）
@@ -106,6 +107,7 @@ patches/                     # 对 vendor/ghostty 的本地补丁（setup.sh 按
 └── ghostty-snapshot-page-capacity.patch # 快照记下页的行容量（record tag 11），恢复出的副本与终端同时裁剪 scrollback
 Packages/
 ├── PigeonLink/              # 手机链路协议（Noise、消息、编解码、传输、Link.Agent），Mac app 与 iPhone app 共用；`swift test` 有单测
+│   │                                # 中继两端：Relay（房间/入座证明/地址校验）、RelaySocket（WebSocket）、RelayTransport（手机）、RelaySeat（Mac）
 │   ├── PigeonText                    # 两端共用的文本：VisibleText（控制/格式字符可见化）、MarkdownBlocks、SwiftUI 的 MarkdownDocument
 │   └── PigeonTranscript              # 只给 Mac：coding agent 的 transcript → 手机的时间线（ClaudeTranscript、CodexTranscript、PiTranscript、TranscriptFile、TranscriptLocation/TranscriptFormat、TranscriptHistory）
 └── PigeonKit/               # 依赖 libghostty-vt 的部分
@@ -113,6 +115,7 @@ Packages/
     ├── PigeonPhone                   # 手机侧的链路：MacConnection（连接/流/续传）、MacFinder（发现）、PairedMac
     ├── CheckSupport / mirror-check   # mirror-e2e 的副本：跟随 driver /mirror，与新快照逐格比对
     └── link-check                    # mobile-e2e 的替身手机：跑的就是 PigeonPhone，真 TCP + 真 Noise
+relay/                       # Cloudflare 中继：Worker + 每房间一个 Durable Object（src/index.ts），bun 包；test/ 下 wrangler dev 的端到端
 ios/                         # iPhone app（独立 xcodegen 工程 ios/project.yml；工程与 ios/build 都 gitignore）
 ├── Sources/{App,Views,Terminal,Agent}/ # AppModel/MacSession/MacStore/Automation；配对与列表；TerminalView/Canvas/键盘栏；agent tab 的聊天界面
 └── Resources/Assets.xcassets # AppIcon + Logo（scripts/make-ios-icon.swift 生成）
@@ -239,7 +242,7 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
 
 ## 手机端（iPhone 镜像）
 
-手机**不跑终端模拟器**，它控制 Mac 上的：手机上的终端是 Mac 终端的实时副本，双向——手机打的字 Mac 立刻显示，反之亦然。屏幕尺寸以 Mac 的网格为准，手机缩放/平移。连接路径（用户定）：局域网 → 自建 Cloudflare Durable Object 中继 → 打洞直连；目前只有局域网。
+手机**不跑终端模拟器**，它控制 Mac 上的：手机上的终端是 Mac 终端的实时副本，双向——手机打的字 Mac 立刻显示，反之亦然。屏幕尺寸以 Mac 的网格为准，手机缩放/平移。连接路径（用户定）：局域网 → 自建 Cloudflare Durable Object 中继 → 打洞直连；局域网与中继已实现，打洞还没有。
 
 - **镜像原理**（`patches/ghostty-mirror.patch` + `Ghostty/SurfaceMirror.swift`）：内核导出按序的变更流——它解析的每个 pty 字节、每次 resize、不经 pty 的变化发 `resync`（配置改颜色、清屏、reset），以及在流中**精确位置**切出的完整快照（Ghostty 自己的 snapshot 格式）。副本恢复快照再依次应用之后的事件，就与终端完全一致。手机端的副本跑的是**同一个** VT 内核（libghostty-vt，`scripts/build-ghostty-vt.sh` → `vendor/ghostty-vt-out`），两边解析逐字节一致——这就是不自己写 VT 解析器的原因；握手时版本（`Ghostty.version`）或快照格式不一致直接拒绝。回调在内核线程、持终端锁时调用：只许拷贝后返回，绝不等任何可能需要终端的东西。
 - **扇出**（`Mirror/TerminalBroadcast`）：每个观看者各自的有界队列（`queueBudget` 8 MiB）和各自的快照；落后超过预算就退回"需要快照"，**终端永远不等手机**；反复落后的观看者快照间隔拉开（洪水下手机每几秒跳一屏，而不是 Mac 不停地编码 scrollback）。合并排队输出是线性的（一次 drain 合成一个 Data）。
@@ -261,6 +264,14 @@ CI（`.github/workflows/release.yml`，push `v*` tag 触发；`workflow_dispatch
   - **跟随文件**（`TranscriptFile`）：先读最后 8 MiB（从其中第一个换行起；窗口没满、却停在一条没读进来的条目上（`cutShort`）时加倍往回重读，最多 64 MiB——工具输出多的长轮次 8 MiB 装不下开头的 prompt，104 MB 的会话以前只得到 72 条、没有 prompt，现在 200 条、约 100 ms），之后在 vnode 事件（write/extend/attrib/delete/rename）上读追加的完整行，**不轮询**；文件变短、被替换、或已读部分末尾 64 字节对不上（就地重写后可能比原来长，只比大小发现不了）就从头重读；文件还不存在就监视它的目录。文件接着另一个文件的一部分写时（`TranscriptBase`，Codex 回退后）：整个文件装得下时，剩下的预算从前面那些文件保留的部分里读（从旧到新、读进同一个读取器，只在打开时读一次——它们不再变化，只监视当前文件），每一级都在 root 下按绑定会话与线程的名字找、同样校验（普通文件、`O_NOFOLLOW`、长度够），深度上限 16；读不到的历史（找不到、不在 root 下、是链接、比声明的短、首行读不出）让窗口报"还有更早的"，绝不冒充完整对话；打开时当前文件的首行还没写完，就等它写完再重新打开。窗口最多 200 条、约 512 KB，所以 reset 也有上限。`MobileTranscripts` 只跟随有手机在看的那些 transcript。
   - **真实 Claude Code 实测**（2026-12-14，2.1.346 haiku，dev tab）：hook 的 session_id 就是 transcript 文件名；SessionStart 时项目目录还不存在（报 null），第一条 prompt 的上报就接受了；`/clear` 立即换到新文件；`/compact` 文件不变、之前的历史接得上；`--continue` 同一会话同一文件；并行调用中途 Esc：三个调用都在、被打断的那个 failed（"The user doesn't want to proceed…"），后面一条 "Interrupted"。升级 Claude Code 后重测这些。
   - driver：`GET /mobile/transcripts`（每个会话读的是哪个 transcript，`roots` 是各 agent 的根目录）、`POST /mobile/transcripts {agent?, root}`（把该 agent 的根目录指向测试目录，agent 缺省 claude-code，null = 真实位置）。测试用合成 transcript，**别把真实 transcript 内容放进仓库**。
+- **中继**（`relay/` + PigeonLink 的 `Relay*` + `Mobile/MobileService+Relay`，2026-12-14）：手机不在 Mac 的网络里时经 Cloudflare 上的中继（Worker + 每房间一个 Durable Object，域名 `pigeon-relay.ahpx.me`，用户定）转发 Noise 记录——中继只见密文，谁是谁仍由 Noise 握手决定。
+  - **房间** = SHA-256("pigeon relay room v1" ‖ Mac 公钥) 前 16 字节 hex（`Relay.room`）。⚠️ 别改用 `PairingCode.macID`：macID 在每条 Bonjour 广播里，房间只该让持有 Mac 公钥（配对码）的人知道。
+  - **Mac 入座要证明私钥**：中继发一次性 X25519 公钥 + 32 字节 nonce，Mac 回 HMAC-SHA256(key = DH(Mac 私钥, 中继公钥), "pigeon relay seat v1" ‖ 房间字节 ‖ nonce)（`Relay.seatProof`，全零共享密钥拒绝）；知道房间号的人坐不进去、也挤不走 Mac。最新的证明替换旧连接（旧的 4409、它的手机会话 4410）。两边的算法有跨语言向量（`RelayTests` 对 node:crypto）。
+  - **帧**：手机 socket 上每个二进制消息 = 一条记录；Mac 唯一的 socket 上二进制 = 会话号（u32 BE）+ 记录，文本 = `{"t":"open"|"close","s":n}`。Mac 没入座时手机得 4404；每房间最多 8 个手机（并发），开连接速率按客户端地址（CF-Connecting-IP，IPv6 按 /64，LRU 表 1024 项）每分钟 12 次。⚠️ 别加房间级的共享额度（自动安全审查来回提过）：被拒的连接照样计费、省不了钱，却给了任何知道房间的人一个拒绝所有人的开关；等待证明的连接满 4 个时挤掉最老的而不是拒绝新的。没完成 Noise 的手机会话由 Mac 的 10 s 握手期限关掉。
+  - **Hibernation API**：每个 socket 的角色在 attachment 里，内存里没有要紧的状态，空闲房间不计费；心跳用 WebSocket ping（运行时自动回 pong，不唤醒 DO）。被房间关掉的 socket 先标成 `gone` 再 close：它的 close 事件晚到，不能被当成"现在坐那个位置的人"离开。⚠️ workerd 对休眠 socket 在**不是该 socket 自己的消息事件里**发起的 close，客户端回 close 后要约 10 s 才断 TCP（本地实测；close 帧本身立即到）——所以两端客户端**收到 close 帧即结束**（`RelaySocket`），测试客户端也是自己写的 RFC 6455 客户端，别换回 Bun/Node 的 WebSocket（它们等 TCP 断开才报 close）。
+  - **Mac 侧**：iPhone 开关开着、且有已配对手机或配对码在显示时持有座位（`RelaySeat`：断线退避 1→60 s，被别的同身份连接顶掉时直接 60 s；网络变化/唤醒时立即重试；25 s ping、10 s 无 pong 断开）。每个经中继来的会话交给 `MobileService.handle(_:)`——和局域网连接**同一条**握手/准入/期限/generation 路径，别另开准入。设置 → iPhone 的 "Away From This Network"：开关（生产版默认开，**dev 版默认关**——dev 跑测试和实验，不该没被要求就坐进真中继）+ 地址（空 = 默认）+ 状态（错误按人话描述，`Relay.describe`）。配对码 `relay` 参数与 `Welcome.relay` 都带中继地址（后者让早先配对的手机学到/更新；手机存进 PairedMac）；`Relay.accepts` 只认 wss://，或指向本机的 ws://（本地测试）。
+  - **手机侧**（`MacFinder.connect`）：局域网各路径与中继并行**打开**，中继在局域网候选确定（Bonjour 有结果或浏览结束）后 0.8 s、最迟开始后 3 s 才打开——⚠️ 别改回"从开始计时"：只能靠配对码地址的手机（VPN、没有 Bonjour）会在 1.5 s 浏览结束时和中继抢成平手、常常走中继；同一时间只有一个握手到达 Mac、按打开顺序——第二个握手会接管 Mac 上该设备的 link 与续传状态。`MacConnection.route`（direct/relay），iPhone 主屏显示 "Connected via relay"。已知限制：经中继连上后回到 Mac 的网络不会自动切回直连（下次重连才会）。
+  - **测试与部署**：`cd relay && bun test/relay-e2e.ts`（wrangler dev，本地 workerd，不碰账号）、`bunx tsc --noEmit`；mobile-e2e 起本地中继（`relay/test/local-relay.ts`）并在**打开 iPhone 开关之前**用 driver `POST /mobile/relay {url}` 指过去（内存态；`{url: null}` = 无中继，`{reset: true}` 回到设置）——ios-e2e 也起本地中继；测试流量不经过真中继（dev 版本来也默认不用中继）。`{refuseLAN: true}` 让 Mac 拒绝局域网连接，迫使手机走中继（ios-e2e 用它验证真 app 经中继连上、镜像、打字）；`/mobile/state` 的 relay 带 `sent`/`received` 消息计数（`RelaySeat.traffic`）。部署 `cd relay && bunx wrangler deploy`（wrangler.jsonc 不写 account_id，用登录账号；custom domain 路由；先 `--dry-run` 看打包）——**部署前要问用户**。计费（核过官方文档）：中继**收到**的每条 WebSocket 消息按 1/20 个请求计——主体是 Mac 发出的终端输出帧，加上手机的 ack 和输入；中继发出的消息与协议 ping 不计；免费档每天 10 万请求、13,000 GB-s，**超了是报错不是扣钱**（UTC 0 点重置）。实测（2026-12-14，本地中继 + 替身手机看着一个 tab）：空闲 0；每秒 10 行的输出或 10 fps 的转圈动画约 3,400–3,900 计费请求/小时（Mac 的帧与手机的 ack 大约各一半）；20 MB 刷屏期间约 7,500/小时——免费档约合每天 26–30 小时的持续活跃观看。量大时现成的旋钮是放宽中继路径上的 ack 间隔（流控按字节，不受影响）。
 - **发现**（`PigeonPhone/MacFinder`）：Bonjour 的 TXT `id` 谁都能声称，所以收集全部匹配（0.3 s 收拢）+ 配对码里的地址提示逐个试；握手由 Noise IK 认 Mac 的公钥，冒名者握不过；只有 `.refused`（版本/内核不一致）才停止搜索，不应答的冒名者靠握手期限（关掉传输）跳过——mobile-e2e 用 `dns-sd -R` 注册一个永不应答的冒名服务来验证。
 - **iPhone app**（`ios/`，SwiftUI + UIKit 终端视图）：配对（扫码或粘贴链接）后 Mac 记录存 Application Support 的 macs.json，手机私钥按 Mac 存 Keychain（ThisDeviceOnly）；前台连接、指数退避重连，进后台断开（流保留，回前台续传）；终端视图要流时还没连上（冷启动直接进 tab、重连中点进 tab）就**等连上再挂接**（`MacSession.stream(for:)`，途中掉线也重来；视图离开即取消）——以前只试一次，失败后终端永远空白，打字却照样发到 Mac（打字不走流）。终端视图（`ios/Sources/Terminal/TerminalView{,+Fit,+Grid}.swift`）两种布局，右上角菜单切换（Fit to Phone / Mac Layout，shell tab 与 agent tab 的终端各存一个 UserDefaults 键：`terminalLayout` / `agentTerminalLayout`）：**fit（shell tab 默认）**= 主屏幕按手机宽度重排（PhoneLayout），字号捏合调整（7–30 pt，跨启动保留），列数不超过 Mac 的；跟随输出时内容末尾贴在键盘栏上沿（键盘收起时贴在 Home 指示条上方；跟随与 clear 规则都按 `contentInset.bottom` 之上的可读高度算），但 Mac 屏幕顶行不会被推出手机屏幕顶部，除非它下面的内容超过一屏（`clear` 之后提示符在顶，像终端一样）；往上滚时位置 = 副本视口 + `sub` 重排行 + `frac` 点，每帧把 contentOffset 放回这个位置，所以新输出、上方估算的变化都不会挪动屏幕上的内容；canvas 只画可见部分上下各留半屏。**grid** = Mac 网格原样，按宽度适配字号（捏合放大后平移）；**agent tab 的终端默认 grid**——Claude Code 在主屏幕上按 Mac 宽度画分隔线和框，重排到手机宽度后折成好几行、段落参差，反而不如原样网格好读。**备用屏幕（vim/htop/less）永远是 grid**（程序按 Mac 尺寸排版），期间布局按钮与菜单里的选择禁用，退出后回到该 tab 种类的偏好布局。终端**铺满全屏**：滚动视图在导航栏和 Home 指示条下面（滚到栏下的文字由 iOS 淡出），`contentInset.top` = 安全区（含导航栏），第一行在栏下沿——凡是"offset 0 是顶"的计算都改按 `readableTop`。**键盘由视图自己避让**（`.ignoresSafeArea(.keyboard)` + `TerminalView.updateInsets`，同 UITextView）：`contentInset.bottom` 取 Home 指示条区域（只算视图真正伸进去的部分）与键盘栏在屏幕上的实际位置两者中更高的那个。⚠️ 别交还给 SwiftUI 的键盘避让：软键盘时系统报的键盘 frame 按键盘栏"单独在屏幕底部"的高度算（按键行 + 指示条，比在键盘上方时高 34 pt），SwiftUI 据此缩视图，最后一行时而压在键盘栏下 12 pt、时而上方空出 34 pt 的带子；键盘栏是视图自己的，它的位置是准的（ios-e2e 断言终端底 = 键盘栏顶）。周围（导航栏、状态栏、键盘、键盘栏）取终端背景色与它的明暗（`preferredColorScheme`，没有帧之前用上次的背景色），导航栏上一个按钮一下切换 Fit/Mac Layout。CADisplayLink 取帧，只重画变化的行；键盘 = 系统键盘 + 键盘栏（esc/tab/ctrl·alt 锁存/方向键/常用符号/粘贴/收起；`flexibleHeight` + 约束到安全区——接硬件键盘时它单独在屏幕底部，否则会压在 Home 指示条和圆角上）+ 硬件键盘（⌘ 留给 iOS；Ctrl-Space 照常给终端——iPhone 上它不切输入法，接硬件键盘时打出的是空格；切换靠地球键/Caps Lock）。**系统输入法**（`TerminalView+TextInput`）：视图是 `UITextInput`，给 UIKit 的文档只有正在组的字（不组字时为空，键盘读不到可"纠正"的上文），组字画在光标处（终端字体、下划线，转换中的部分加粗），提交时才发给 Mac 一次（作为文字发送，不消耗键盘栏锁存的 ctrl/alt）；组字期间硬件键盘的键全归输入法；键盘栏的键、粘贴、收起键盘先按原样提交组字（并通知 `inputDelegate`）。⚠️ 别改回 `.asciiCapable`：它把中文/日文/韩文键盘从地球键里整个去掉。⚠️ 发给 Mac 的 text/key/paste 走 `MacSession` 的单一发件队列：以前每条消息一个 Task，打字和紧接的按键可能乱序到达。⚠️ **从 app 外打开的 `pigeon://pair` 链接只询问不配对**：任何 app/网页都能打开这种链接，直接配对就会让手机连上陌生人的"Mac"并把打的字发给它；确认页显示 Mac 名字与密钥指纹（`PairingCode.fingerprint`，macID 前 80 位，Mac 在二维码下方显示同一串），用户确认才配对，关掉 sheet = 拒绝；链接里的名字解析时就清洗（`PairingCode.cleanName`：去掉控制/格式/分隔/私用字符、折叠空白、最多 64 字符），确认页名字最多两行、指纹在单独的带标签框里——否则换行或 bidi 字符能在名字里伪造一行假指纹。扫码配对失败后扫描器会忽略那个失败的码（否则重建的扫描器立刻再读到同一个码，循环重试）。在配对页里扫码/粘贴是用户自己的动作，直接配对。
 - **agent tab 的聊天界面**（`ios/Sources/Agent/`）：有 coding agent 的 tab 默认打开为原生聊天（导航栏中间是 Chat/Terminal 切换）：对话气泡（回复按 PigeonText 的 Markdown 排版；有时间线时按时间线显示，见上，`AgentTimelineView`：工具行点开看输入/输出/diff，展开状态放在聊天模型里（LazyVStack 会回收行），没有结果的工具只在 agent 在一轮中时显示为运行中）、状态行（工作中计时；needs_input 时提示并给 "Open Terminal"）、审批/提问/计划卡片（与 Mac 横幅同样的作答规则）、输入框 + 停止按钮。发出的消息先作为待发气泡留在 outbox：Mac 拒绝就退回输入框并显示原因；Mac 收下后标为已送达，等 agent 的 hook 报出这条 prompt、时间线里出现这条新 prompt（或之后开始的一轮结束）才换成正式对话轮。`MacSession` 按 tab 引用计数 watch，watch/unwatch 串成一条 Task 链（否则快速进出时 unwatch 会追上 watch）。⚠️ `HomeView` 里 `TerminalScreen(...).id(tab)`：导航路径替换最后一项时 SwiftUI 会复用视图，`@StateObject` 的聊天模型会属于上一个 tab。
@@ -308,7 +319,8 @@ bun scripts/zsh-integration-test.ts  # agent 入口的 zsh 侧：PTY 里的真�
 bun scripts/approval-ui-e2e.ts      # 审批横幅的卡片按人的方式操作：点选项、在 Other 里打字（重绘时不丢焦点、之后还给终端）、Submit/计划/拒绝
 bun scripts/shortcuts-e2e.ts        # 终端聚焦时各快捷键归谁（/input/shortcut）：⌘F/⌘G/⌘B 走菜单，⌘K/⌘J/⌘L 由视图打开，⌘T 走内核绑定
 bun scripts/mirror-e2e.ts           # 镜像保真：副本（libghostty-vt）= 新快照，含宽字符/超链接/scrollback 上限裁剪/备用屏/reflow/中途加入/配置重载
-bun scripts/mobile-e2e.ts           # iPhone 链路：替身手机 link-check 走真 TCP + Noise，配对/tab 列表/输入/流控/续传/取消配对/agent 会话与时间线（合成 transcript）
+bun scripts/mobile-e2e.ts           # iPhone 链路：替身手机 link-check 走真 TCP + Noise，配对/tab 列表/输入/流控/续传/取消配对/agent 会话与时间线（合成 transcript）/中继（本地 wrangler dev）
+(cd relay && bun test/relay-e2e.ts) # 中继本身：入座证明、转发与会话号、关闭的传递、各种上限（wrangler dev）
 bun scripts/ios-e2e.ts              # iPhone app 本体在模拟器里（构建、装、配对、镜像、键盘、滚动、前后台）；--no-build 复用 ios/build
 /usr/bin/swift test --package-path Packages/PigeonLink   # 链路协议单测（Noise 向量、编解码、损坏输入、Link.Agent 与时间线）+ PigeonText + PigeonTranscript（合成 transcript/rollout/pi 会话：rewind/compact/并行工具/截断/文件跟随/路径校验/Codex 回退链/pi 的分支与工具）
 scripts/eval                # agent eval（见 Agent 节与 evals/README.md）
@@ -350,7 +362,7 @@ Git 面板路由（`DriverServer+Git.swift`）：面板的行和按钮 driver �
 
 **多窗口**（已实现）：`WindowGroup(id:"main")`，每窗口一个 `TabManager` 实例（`TerminalWorkspace` 的 @StateObject），静态弱引用 registry（`TabManager.all` / `forKeyWindow` / `manager(owning:)`）。ghostty action 通知广播给所有 manager，各自按"surface 归属"过滤（menu 的 nil-object 请求由 key window 的 manager 接）；`forKeyWindow` 在 app 未激活时（driver 的 curl 请求）回退 `NSApp.orderedWindows` 前后顺序。新窗口：⌘N 菜单直接 openWindow；ghostty NEW_WINDOW action → `.pigeonNewWindow` 通知（带 UUID）→ 每窗口一个 NewWindowBridge，静态 claim 集合保证只开一个。`WindowBridge` 的 attach 必须走 NSView 子类的 `viewDidMoveToWindow`（makeNSView 里 async 抓 window 对新开窗口不可靠，会漏装 delegate）。`WindowBridge` 持有 manager 但**不观察**它（coordinator 自己跟 `$selectedTabID`），只在窗口变化时重新订阅（观察 manager 会让任何 tab 的任何变化都重建订阅）；delegate 代理仍在每次 update 时复查。侧边栏状态 `WorkspaceState` 每窗口一份，持久化键共享（后写胜出）。
 
-路线图（用户随时会调整）：手机端（Mac 侧服务与 iPhone app（局域网，含 agent 聊天界面与审批/提问/计划卡片、按手机宽度重排、系统输入法）已完成；下一步 Cloudflare Durable Object 中继 → 打洞直连；真机要用户的开发者签名）→ Agent 打磨 → splits。
+路线图（用户随时会调整）：手机端（Mac 侧服务与 iPhone app（局域网 + Cloudflare 中继，含 agent 聊天界面与审批/提问/计划卡片、按手机宽度重排、系统输入法）已完成；下一步打洞直连（UDP/QUIC + CF STUN + DO 做信令）；真机要用户的开发者签名）→ Agent 打磨 → splits。
 
 ## 约定
 
