@@ -23,6 +23,20 @@
 // endian) followed by the record; text messages are {"t":"open","s":n}
 // (relay → Mac) and {"t":"close","s":n} (either way).
 //
+// What it defends against, and what it doesn't. Records are Noise
+// ciphertext end to end, so the relay (or whoever runs it, or anyone on
+// the path) can't read or forge a session; the Mac's seat needs its
+// private key. Rooms aren't secret beyond the Mac's public key, which is
+// in its pairing codes: someone who has seen one can still knock on the
+// room — hold the eight phone slots for a while (the Mac closes each
+// session that doesn't complete the Noise handshake within its deadline)
+// or keep the queue of connections waiting to prove the Mac busy (the
+// real Mac proves within a round trip, so it gets through). Limits are
+// per client address with no budget shared across a room, since a shared
+// one is a switch anyone who knows the room could flip. The full fix for
+// slot-holding would be the Mac telling the relay which sessions passed
+// Noise, so the oldest unauthenticated one gives way when full.
+//
 // One Durable Object per room, on the WebSocket Hibernation API: nothing
 // lives in memory between events (sockets carry their role in their
 // attachment), so an idle room costs nothing. Clients keep connections
