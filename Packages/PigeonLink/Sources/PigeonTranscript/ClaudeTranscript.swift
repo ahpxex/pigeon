@@ -6,9 +6,12 @@ public struct TranscriptWindow: Equatable, Sendable {
     public var items: [Link.Agent.Item]
     /// The transcript holds older items than these.
     public var hasOlder: Bool
+    /// The window has room for more, but the path back stopped at an entry
+    /// that wasn't read (the file was read from part-way through).
+    public var cutShort: Bool
 
-    public init(items: [Link.Agent.Item], hasOlder: Bool) {
-        self.items = items; self.hasOlder = hasOlder
+    public init(items: [Link.Agent.Item], hasOlder: Bool, cutShort: Bool = false) {
+        self.items = items; self.hasOlder = hasOlder; self.cutShort = cutShort
     }
 
     public static let empty = TranscriptWindow(items: [], hasOlder: false)
@@ -131,7 +134,7 @@ public final class ClaudeTranscript: TranscriptReader {
         // Stopped at a parent that isn't loaded: the file was read from
         // part-way through, and there is more before it.
         let hasOlder = cursor.map { nodes[$0] == nil && !visited.contains($0) } ?? false
-        return TranscriptWindow(items: newestFirst.reversed(), hasOlder: hasOlder)
+        return TranscriptWindow(items: newestFirst.reversed(), hasOlder: hasOlder, cutShort: hasOlder)
     }
 
     // MARK: Entries

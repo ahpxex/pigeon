@@ -5,7 +5,10 @@ import Foundation
 /// polling.
 ///
 /// It reads the last `initialBytes` (8 MiB) of the file (from the first line
-/// break in it), then whatever is appended, a complete line at a time. A
+/// break in it) — reading further back, up to 8 times as much, while the
+/// window isn't full and stops at an entry that wasn't read (a long turn's
+/// tool output can fill 8 MiB before reaching the prompt that started
+/// it) — then whatever is appended, a complete line at a time. A
 /// file that shrinks or is replaced is read again from scratch. A file
 /// that doesn't exist yet is waited for by watching its directory.
 ///
@@ -82,18 +85,37 @@ public final class TranscriptFile: @unchecked Sendable {
             return
         }
         fd = descriptor
-        if info.st_size > initialBytes {
-            offset = info.st_size - initialBytes
-            skippingLine = true
-        }
         watch(descriptor, events: [.write, .extend, .attrib, .delete, .rename, .revoke])
-        readAppended()
+        var span = initialBytes
+        while true {
+            reader = makeReader()
+            offset = max(0, info.st_size - span)
+            skippingLine = offset > 0
+            readTail = Data()
+            pending = Data()
+            guard readToEnd() else { return open() }
+            // Read further back only while there is more before, within
+            // the limit, and the window wants it.
+            guard offset > 0, span < initialBytes * 8,
+                  reader.window(limit: limit, budget: budget).cutShort
+            else { break }
+            span *= 2
+            guard fstat(descriptor, &info) == 0 else { break }
+        }
+        publish()
     }
 
     private func readAppended() {
+        guard readToEnd() else { return open() }
+        publish()
+    }
+
+    /// Reads what's past `offset`; false when the file was truncated or
+    /// rewritten (read it again from scratch).
+    private func readToEnd() -> Bool {
         var info = stat()
-        guard fd >= 0, fstat(fd, &info) == 0 else { return }
-        if info.st_size < offset || !stillHolds() { return open() }  // truncated or rewritten
+        guard fd >= 0, fstat(fd, &info) == 0 else { return true }
+        if info.st_size < offset || !stillHolds() { return false }
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
             let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, offset) }
@@ -102,7 +124,7 @@ public final class TranscriptFile: @unchecked Sendable {
             readTail = Data(readTail.suffix(max(0, Self.tailLength - count)) + buffer[max(0, count - Self.tailLength)..<count])
             consume(buffer[0..<count])
         }
-        publish()
+        return true
     }
 
     private static let tailLength = 64

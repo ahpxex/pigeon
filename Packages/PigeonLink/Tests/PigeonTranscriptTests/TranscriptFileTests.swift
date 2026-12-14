@@ -124,9 +124,37 @@ final class TranscriptFileTests: XCTestCase {
         let window = try XCTUnwrap(reports.latest)
         XCTAssertTrue(window.hasOlder)
         XCTAssertEqual(window.kinds.last, "prompt:p199")
-        XCTAssertLessThan(window.items.count, 50)
+        // Prompts only: the window wants more, so reading went back as far
+        // as it may (8 × 2 KB), and no further.
+        XCTAssertLessThan(window.items.count, 200)
+        XCTAssertGreaterThan(window.items.count, 50)
         // Every item is a whole prompt: no line was read from its middle.
         XCTAssertTrue(window.kinds.allSatisfy { $0.hasPrefix("prompt:p") })
+    }
+
+    /// A turn whose tool output fills the tail: reading goes further back
+    /// until the prompt that started it is in (within 8 × initialBytes).
+    func testLongTurnIsReadBackToItsPrompt() throws {
+        var f = Fixture()
+        f.prompt("old")
+        f.text("old reply")
+        f.prompt("the long one")
+        let big = String(repeating: "x", count: 2_000)
+        for index in 0..<10 {
+            f.tool("t\(index)", "Bash", ["command": "cat big"])
+            f.result("t\(index)", big)
+        }
+        let url = directory.appendingPathComponent("s.jsonl")
+        try (f.lines.joined(separator: "\n") + "\n").write(to: url, atomically: false, encoding: .utf8)
+        // 4 KB holds under two tools' entries; 32 KB (8×) holds the turn.
+        let (file, reports) = follow(url, initialBytes: 4_000)
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        let kinds = try XCTUnwrap(reports.latest?.kinds)
+        XCTAssertTrue(kinds.contains("prompt:the long one"), "\(kinds)")
+        XCTAssertEqual(kinds.filter { $0.hasPrefix("tool:") }.count, 10)
+        // Only the reads it needed: one report, not one per span.
+        XCTAssertEqual(reports.all.count, 1)
     }
 
     func testSymbolicLinkIsNotFollowed() throws {
