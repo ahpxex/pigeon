@@ -27,7 +27,6 @@ enum ClaudeTools {
     static let detailHead = 4000
     static let outputHead = 2500
     static let outputTail = 1000
-    static let diffLines = 200
 
     static func call(name: String, input: [String: Any]) -> ToolCall {
         let string = { (key: String) in (input[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
@@ -124,36 +123,18 @@ enum ClaudeTools {
     }
 
     /// An edit's hunks (Edit, MultiEdit, Write over a file), or a new
-    /// file's lines as one added hunk — at most `diffLines` lines, the rest
-    /// counted. Never the file's original content.
+    /// file's lines as one added hunk. Never the file's original content.
     private static func diff(_ details: [String: Any]?) -> [Link.Agent.Hunk]? {
         guard let details else { return nil }
-        var hunks: [(old: Int, new: Int, lines: [String])] = []
         if let patch = details["structuredPatch"] as? [[String: Any]], !patch.isEmpty {
-            hunks = patch.map { hunk in
+            return TranscriptDiff.capped(patch.map { hunk in
                 (hunk["oldStart"] as? Int ?? 0, hunk["newStart"] as? Int ?? 0, hunk["lines"] as? [String] ?? [])
-            }
-        } else if details["type"] as? String == "create", let content = details["content"] as? String {
-            var lines = content.components(separatedBy: "\n")
-            if lines.last == "" { lines.removeLast() }
-            hunks = [(0, 1, lines.map { "+" + $0 })]
-        } else {
-            return nil
+            })
         }
-        var budget = diffLines
-        var out: [Link.Agent.Hunk] = []
-        for hunk in hunks {
-            guard budget > 0 else {
-                out[out.count - 1].omitted += hunk.lines.count
-                continue
-            }
-            // Not `line`: a diff line's leading space and indentation matter.
-            let kept = hunk.lines.prefix(budget).map { TranscriptText.cut(VisibleText.visible($0), limit: 400) }
-            budget -= kept.count
-            out.append(Link.Agent.Hunk(oldStart: hunk.old, newStart: hunk.new, lines: kept,
-                                       omitted: hunk.lines.count - kept.count))
+        if details["type"] as? String == "create", let content = details["content"] as? String {
+            return TranscriptDiff.capped(TranscriptDiff.added(content))
         }
-        return out
+        return nil
     }
 
     private static func compactJSON(_ input: [String: Any]) -> String {
