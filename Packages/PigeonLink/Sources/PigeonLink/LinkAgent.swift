@@ -142,10 +142,15 @@ extension Link {
             public var exchanges: [Exchange]
             /// Exchanges below this id were dropped on the Mac.
             public var firstID: Int?
+            /// The transcript timeline's change; nil when it didn't change
+            /// (or the Mac reads no transcript for this agent). An empty
+            /// `order` clears it.
+            public var timeline: Timeline?
 
-            public init(tab: String, reset: Bool, status: Status, exchanges: [Exchange], firstID: Int?) {
+            public init(tab: String, reset: Bool, status: Status, exchanges: [Exchange], firstID: Int?,
+                        timeline: Timeline? = nil) {
                 self.tab = tab; self.reset = reset; self.status = status
-                self.exchanges = exchanges; self.firstID = firstID
+                self.exchanges = exchanges; self.firstID = firstID; self.timeline = timeline
             }
         }
 
@@ -182,6 +187,11 @@ extension Link {
         public struct View: Equatable, Sendable {
             public var status = Status()
             public var exchanges: [Exchange] = []
+            /// The transcript timeline, oldest first; empty when the Mac
+            /// sends none (show `exchanges` then).
+            public private(set) var timeline: [Item] = []
+            /// The transcript holds older items than `timeline`.
+            public private(set) var timelineHasOlder = false
             /// When the last update arrived (phone clock), for counting on
             /// from `status.workingFor`.
             public var receivedAt = Date.distantPast
@@ -189,7 +199,8 @@ extension Link {
             public init() {}
 
             public mutating func apply(_ update: Update, at now: Date = Date()) {
-                if update.reset { exchanges = [] }
+                if update.reset { exchanges = []; timeline = []; timelineHasOlder = false }
+                if let change = update.timeline { apply(change) }
                 status = update.status
                 receivedAt = now
                 for exchange in update.exchanges {
@@ -201,6 +212,17 @@ extension Link {
                 }
                 if let first = update.firstID { exchanges.removeAll { $0.id < first } }
                 exchanges.sort { $0.id < $1.id }
+            }
+
+            private mutating func apply(_ change: Timeline) {
+                var items = Dictionary(timeline.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+                for item in change.items { items[item.id] = item }
+                // An id in the order the phone has no item for, or one given
+                // twice, can only come from a broken Mac: left out rather
+                // than shown empty (or breaking the list's identity).
+                var seen = Set<String>()
+                timeline = change.order.compactMap { id in seen.insert(id).inserted ? items[id] : nil }
+                timelineHasOlder = change.hasOlder
             }
 
             /// Seconds the current turn has run, at `now`.

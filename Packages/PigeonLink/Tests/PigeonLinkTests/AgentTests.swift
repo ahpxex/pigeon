@@ -95,4 +95,81 @@ final class AgentTests: XCTestCase {
             tab: "T", reset: true, status: Link.Agent.Status(), exchanges: [exchange(9, nil)], firstID: 9))
         XCTAssertEqual(view.exchanges.map(\.id), [9])
     }
+
+    private func tool(_ status: Link.Agent.Tool.Status, output: String? = nil) -> Link.Agent.Item {
+        Link.Agent.Item(id: "u3", content: .tool(Link.Agent.Tool(
+            name: "Bash", summary: "ls -la", purpose: "List files", status: status,
+            output: output.map { Link.Agent.Clipped(head: $0) })))
+    }
+
+    func testTimelineRoundTrips() throws {
+        let items: [Link.Agent.Item] = [
+            .init(id: "u1", content: .prompt("整理一下")),
+            .init(id: "u2", content: .thinking),
+            tool(.done, output: "a\nb"),
+            .init(id: "u4", content: .tool(Link.Agent.Tool(
+                name: "Edit", summary: "Sources/a.swift", detail: Link.Agent.Clipped(head: "x", tail: "y", omitted: 40),
+                status: .failed, diff: [Link.Agent.Hunk(oldStart: 3, newStart: 3, lines: [" a", "-b", "+c"], omitted: 2)]))),
+            .init(id: "u5", content: .text("**done**")),
+            .init(id: "u6", content: .notice("Conversation compacted")),
+        ]
+        let update = Link.Agent.Update(
+            tab: "T", reset: true, status: Link.Agent.Status(), exchanges: [], firstID: nil,
+            timeline: Link.Agent.Timeline(order: items.map(\.id), items: items, hasOlder: true))
+        XCTAssertEqual(try roundTrip(.agent(update)), .agent(update))
+    }
+
+    /// A newer Mac's item kinds reach an older phone as `.unknown` rather
+    /// than failing the whole update; an older Mac's updates (no timeline)
+    /// still decode.
+    func testUnknownItemKindsAndMissingTimelineDecode() throws {
+        let item = try JSONDecoder().decode(Link.Agent.Item.self,
+                                            from: Data(#"{"id":"x","content":{"t":"image","url":"…"}}"#.utf8))
+        XCTAssertEqual(item, Link.Agent.Item(id: "x", content: .unknown))
+        let update = try JSONDecoder().decode(Link.Agent.Update.self, from: Data(
+            #"{"tab":"T","reset":true,"status":{"requests":[]},"exchanges":[]}"#.utf8))
+        XCTAssertNil(update.timeline)
+    }
+
+    func testViewAppliesTimeline() {
+        var view = Link.Agent.View()
+        let prompt = Link.Agent.Item(id: "u1", content: .prompt("hi"))
+        let text = Link.Agent.Item(id: "u2", content: .text("hello"))
+        let update = { (reset: Bool, timeline: Link.Agent.Timeline?) in
+            Link.Agent.Update(tab: "T", reset: reset, status: Link.Agent.Status(), exchanges: [], firstID: nil,
+                              timeline: timeline)
+        }
+        view.apply(update(true, Link.Agent.Timeline(order: ["u1", "u2", "u3"], items: [prompt, text, tool(.running)],
+                                                     hasOlder: false)))
+        XCTAssertEqual(view.timeline.map(\.id), ["u1", "u2", "u3"])
+
+        // The tool's result came in: only it is sent; the rest is kept.
+        view.apply(update(false, Link.Agent.Timeline(order: ["u1", "u2", "u3"], items: [tool(.done, output: "ok")],
+                                                      hasOlder: false)))
+        XCTAssertEqual(view.timeline.last, tool(.done, output: "ok"))
+        XCTAssertEqual(view.timeline.count, 3)
+
+        // No timeline in an update: unchanged.
+        view.apply(update(false, nil))
+        XCTAssertEqual(view.timeline.count, 3)
+
+        // The window moved on (u1 out, older items exist), and the user
+        // rewound past u3: both just leave the order. Unknown and repeated
+        // ids are left out.
+        let next = Link.Agent.Item(id: "u9", content: .prompt("again"))
+        view.apply(update(false, Link.Agent.Timeline(order: ["u2", "u9", "u9", "nope"], items: [next], hasOlder: true)))
+        XCTAssertEqual(view.timeline.map(\.id), ["u2", "u9"])
+        XCTAssertTrue(view.timelineHasOlder)
+
+        // Items that left the order are forgotten, not resurrected.
+        view.apply(update(false, Link.Agent.Timeline(order: ["u2", "u9", "u3"], items: [], hasOlder: true)))
+        XCTAssertEqual(view.timeline.map(\.id), ["u2", "u9"])
+
+        // An empty order clears it; a reset without a timeline clears too.
+        view.apply(update(false, Link.Agent.Timeline(order: [], items: [], hasOlder: false)))
+        XCTAssertTrue(view.timeline.isEmpty)
+        view.apply(update(true, Link.Agent.Timeline(order: ["u1"], items: [prompt], hasOlder: false)))
+        view.apply(update(true, nil))
+        XCTAssertTrue(view.timeline.isEmpty)
+    }
 }
