@@ -1,0 +1,15 @@
+// The Pigeon relay: lets a paired iPhone reach its Mac when they aren't
+// on the same network. It forwards Noise ciphertext and nothing else.
+// No account_id here: wrangler takes the logged-in account.
+{
+  "name": "pigeon-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "pigeon-relay.ahpx.me", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  // The free plan offers SQLite-backed Durable Objects only.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}
