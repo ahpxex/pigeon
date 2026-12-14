@@ -1,4 +1,5 @@
 import Foundation
+import PigeonLink
 import PigeonTranscript
 
 /// Driver routes for the iPhone link (Settings → iPhone), so pairing and
@@ -7,7 +8,13 @@ import PigeonTranscript
 ///
 ///   GET  /mobile/state     -> {enabled, port, error, macName, ghostty,
 ///                              devices: [{id, name, connected}],
-///                              pairing: {url, paired, fingerprint}?}
+///                              pairing: {url, paired, fingerprint}?,
+///                              relay: {url|null, state|null, reason|null, room|null}}
+///   POST /mobile/relay     <- {url: "ws://127.0.0.1:…"|"wss://…"|null}
+///                              use this relay (null: none) instead of the
+///                              setting, in memory only; {reset: true} goes
+///                              back to the setting. Set it before enabling
+///                              the link so tests never reach the real relay.
 ///   POST /mobile/enable    <- {enabled}  (same as the Settings toggle)
 ///   POST /mobile/pair      -> {url}      show a new pairing code
 ///   POST /mobile/pair/end                close the code
@@ -53,6 +60,27 @@ extension DriverServer {
             service.unpair(id)
             return LocalHTTP.Response(json: Self.mobileState(service))
 
+        case ("POST", "/mobile/relay"):
+            guard let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] else {
+                return LocalHTTP.Response(status: 400, error: "expected {url} or {reset: true}")
+            }
+            if json["reset"] as? Bool == true {
+                MobileService.relayOverride = nil
+            } else if json.keys.contains("url") {
+                if let text = json["url"] as? String {
+                    guard let url = URL(string: text), Relay.accepts(url) else {
+                        return LocalHTTP.Response(status: 400, error: "not a relay address Pigeon uses")
+                    }
+                    MobileService.relayOverride = .some(url)
+                } else {
+                    MobileService.relayOverride = .some(nil)
+                }
+            } else {
+                return LocalHTTP.Response(status: 400, error: "expected {url} or {reset: true}")
+            }
+            service.updateRelay()
+            return LocalHTTP.Response(json: Self.mobileState(service))
+
         case ("GET", "/mobile/transcripts"):
             return LocalHTTP.Response(json: Self.transcriptState())
 
@@ -91,6 +119,19 @@ extension DriverServer {
                 ["id": device.id, "name": device.name, "connected": service.connected.contains(device.id)]
             },
         ]
+        var relay: [String: Any] = [
+            "url": service.relayURL?.absoluteString ?? NSNull(),
+            "room": service.macKey.map { Relay.room(for: $0.publicKey.rawRepresentation) } ?? NSNull(),
+            "state": NSNull(), "reason": NSNull(),
+        ]
+        switch service.relayState {
+        case .connecting: relay["state"] = "connecting"
+        case .seated: relay["state"] = "seated"
+        case .waiting(let reason, _): relay["state"] = "waiting"; relay["reason"] = reason
+        case .stopped: relay["state"] = "stopped"
+        case nil: break
+        }
+        state["relay"] = relay
         if let pairing = service.pairing {
             state["pairing"] = ["url": pairing.code.url.absoluteString,
                                 "fingerprint": pairing.code.fingerprint,

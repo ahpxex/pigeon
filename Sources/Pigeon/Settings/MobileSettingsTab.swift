@@ -1,5 +1,6 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import PigeonLink
 import SwiftUI
 
 /// Settings → iPhone: turn the phone link on, pair phones with a QR code,
@@ -26,7 +27,7 @@ struct MobileSettingsTab: View {
                         service.beginPairing()
                         showingPairing = true
                     }
-                    .disabled(service.port == nil)
+                    .disabled(service.port == nil && service.relayURL == nil)
                 }
                 if let error = service.lastError {
                     Text(error)
@@ -39,6 +40,10 @@ struct MobileSettingsTab: View {
                     + "While this is on and an iPhone is paired, coding agents' approvals, questions "
                     + "and plans wait in Pigeon (the tab's banner, or the iPhone) instead of the "
                     + "agent's own prompt — Codex shows no prompt of its own meanwhile.")
+            }
+
+            if service.isEnabled {
+                RelaySection()
             }
 
             Section("Paired iPhones") {
@@ -56,6 +61,63 @@ struct MobileSettingsTab: View {
         .formStyle(.grouped)
         .sheet(isPresented: $showingPairing, onDismiss: { service.endPairing() }) {
             PairingSheet(isPresented: $showingPairing)
+        }
+    }
+}
+
+/// Away from this network: the relay, its address, and how the seat is.
+private struct RelaySection: View {
+    @ObservedObject private var service = MobileService.shared
+    @State private var address = MobileService.shared.relayAddress
+    @State private var invalid = false
+
+    var body: some View {
+        Section {
+            Toggle("Reach this Mac through the relay", isOn: Binding(
+                get: { service.relayEnabled },
+                set: { service.relayEnabled = $0 }))
+            if service.relayEnabled {
+                TextField("Relay", text: $address, prompt: Text(Relay.defaultURL.absoluteString))
+                    .onSubmit(save)
+                    .onChange(of: address) { _ in invalid = false }
+                if invalid {
+                    Text("A relay address starts with wss://")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                LabeledContent("Status") {
+                    Text(status)
+                        .foregroundStyle(service.relayState == .seated ? .primary : .secondary)
+                }
+            }
+        } header: {
+            Text("Away From This Network")
+        } footer: {
+            Text("A paired iPhone that isn't on this Mac's network reaches it through the relay. "
+                + "Everything passing through is end-to-end encrypted: the relay can't read or change it, "
+                + "but it sees when this Mac and its iPhones connect and how much they send. "
+                + "The Mac connects to it only while an iPhone is paired.")
+        }
+        .onDisappear(perform: save)
+    }
+
+    private func save() {
+        guard address != service.relayAddress else { return }
+        invalid = !service.setRelayAddress(address)
+    }
+
+    private var status: String {
+        switch service.relayState {
+        case nil:
+            return service.devices.isEmpty ? "Not connected (no iPhone paired)" : "Not connected"
+        case .connecting:
+            return "Connecting…"
+        case .seated:
+            return "Connected"
+        case .waiting(let reason, _):
+            return "Reconnecting — \(reason)"
+        case .stopped:
+            return "Not connected"
         }
     }
 }

@@ -19,6 +19,11 @@ import os
 /// - Pairing codes are one-time: the first phone to pair with one uses
 ///   it up, and it expires after `pairingLifetime` or when the sheet
 ///   closes.
+/// - Away from the Mac's network, phones come through the relay
+///   (MobileService+Relay): the Mac holds a seat in its room there while
+///   a phone is paired or a code is showing, and each phone arriving
+///   through it goes through the same handshake and admission as one on
+///   the LAN.
 ///
 /// This is not the DriverServer, AgentServer or ControlServer and shares
 /// nothing with them: those are local-only; this one faces the network,
@@ -44,6 +49,9 @@ final class MobileService: ObservableObject {
     /// Ids of devices with a live connection.
     @Published private(set) var connected: Set<String> = []
     @Published private(set) var pairing: Pairing?
+    /// The relay seat's state; nil while there's no seat (off, nothing
+    /// paired, no relay).
+    @Published var relayState: RelaySeat.State?
 
     struct Pairing: Equatable {
         let code: PairingCode
@@ -53,12 +61,14 @@ final class MobileService: ObservableObject {
         var paired: MobileIdentity.Device?
     }
 
-    private var macKey: Curve25519.KeyAgreement.PrivateKey?
+    private(set) var macKey: Curve25519.KeyAgreement.PrivateKey?
     private var listener: NWListener?
     private var links: [String: MobileLink] = [:]
     private var feedListener: UUID?
     private var pairingExpiry: DispatchWorkItem?
     private let queue = DispatchQueue(label: "pigeon.mobile.listener")
+    var relaySeat: RelaySeat?
+    var relayWatchers: [Any] = []
     /// Bumped by stop(): a handshake that began before can't finish after.
     private var generation = 0
     /// Connections still in their handshake, closed by stop().
@@ -111,6 +121,7 @@ final class MobileService: ObservableObject {
             let stored = UserDefaults.standard.integer(forKey: Self.portKey)
             listen(on: UInt16(exactly: stored).flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
         }
+        updateRelay()
     }
 
     private func stop() {
@@ -126,6 +137,7 @@ final class MobileService: ObservableObject {
         connected.removeAll()
         if let feedListener { MobileTabFeed.shared.stopListening(feedListener) }
         feedListener = nil
+        updateRelay()
         PermissionBroker.shared.releaseUnlessHolding()
     }
 
@@ -192,28 +204,32 @@ final class MobileService: ObservableObject {
     // MARK: - Pairing
 
     /// Show a new pairing code (replacing any current one).
+    /// Phones pair over the LAN or, when the Mac has one, the relay.
     func beginPairing() {
-        guard isEnabled, let macKey, let port else { return }
+        let relay = relayURL
+        guard isEnabled, let macKey, port != nil || relay != nil else { return }
         var secret = Data(count: 32)
         let status = secret.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard status == errSecSuccess else {
             fail("Couldn't generate a pairing code")
             return
         }
-        let lan = LocalAddresses.current().map { $0.hostPort(port) }
+        let lan = port.map { port in LocalAddresses.current().map { $0.hostPort(port) } } ?? []
         let code = PairingCode(macKey: macKey.publicKey.rawRepresentation, secret: secret,
-                               name: macName, lan: lan)
+                               name: macName, lan: lan, relay: relay)
         pairing = Pairing(code: code, expires: Date().addingTimeInterval(Self.pairingLifetime))
         pairingExpiry?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.endPairing() }
         pairingExpiry = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pairingLifetime, execute: item)
+        updateRelay()
     }
 
     func endPairing() {
         pairingExpiry?.cancel()
         pairingExpiry = nil
         pairing = nil
+        updateRelay()
     }
 
     /// The secret phones may pair with right now.
@@ -234,6 +250,7 @@ final class MobileService: ObservableObject {
         }
         links.removeValue(forKey: id)?.terminate()
         connected.remove(id)
+        updateRelay()
         PermissionBroker.shared.releaseUnlessHolding()
     }
 
@@ -246,11 +263,20 @@ final class MobileService: ObservableObject {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard let macKey, listener != nil else {
+        guard listener != nil else {
             connection.cancel()
             return
         }
-        let transport = FramedTCPTransport(connection: connection)
+        handle(FramedTCPTransport(connection: connection))
+    }
+
+    /// A connection from a phone, on the LAN or through the relay: the
+    /// handshake decides whether it's answered at all.
+    func handle(_ transport: LinkTransport) {
+        guard let macKey, isEnabled else {
+            transport.close()
+            return
+        }
         let secret = activeSecret
         let generation = self.generation
         handshaking[ObjectIdentifier(transport)] = transport
@@ -331,7 +357,7 @@ final class MobileService: ObservableObject {
         // Unknown keys learn nothing, not even the versions.
         if !pairing && !devices.contains(where: { $0.id == id }) { return .drop }
         let welcome = Link.Welcome(mac: macName, ghostty: Ghostty.version,
-                                   snapshotFormat: Ghostty.snapshotFormat)
+                                   snapshotFormat: Ghostty.snapshotFormat, relay: relayURL)
         if hello.version != Link.version {
             var refusal = welcome
             refusal.refusal = "This iPhone app speaks link version \(hello.version) and the Mac "
@@ -363,6 +389,7 @@ final class MobileService: ObservableObject {
             devices = try MobileIdentity.devices()
             pairing?.paired = device
             pairingExpiry?.cancel()
+            updateRelay()
             Self.log.notice("paired \(name, privacy: .public)")
             return true
         } catch {
