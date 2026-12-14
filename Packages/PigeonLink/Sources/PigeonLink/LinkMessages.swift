@@ -74,11 +74,15 @@ public enum Link {
         /// Streams from `Hello.resume` the Mac still has: they continue
         /// after `lastSeq`. The rest start over with a snapshot.
         public var resumed: [UInt32]
+        /// The relay this Mac is reachable through (nil: none), so phones
+        /// paired before it was set, or before it moved, learn it.
+        public var relay: URL?
 
         public init(version: Int = Link.version, mac: String, ghostty: String,
-                    snapshotFormat: Int, refusal: String? = nil, resumed: [UInt32] = []) {
+                    snapshotFormat: Int, refusal: String? = nil, resumed: [UInt32] = [], relay: URL? = nil) {
             self.version = version; self.mac = mac; self.ghostty = ghostty
             self.snapshotFormat = snapshotFormat; self.refusal = refusal; self.resumed = resumed
+            self.relay = relay
         }
     }
 

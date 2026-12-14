@@ -11,7 +11,8 @@ import Foundation
 ///   n      the Mac's name
 ///   lan    host:port pairs the Mac listens on, comma separated (a hint:
 ///          the phone also browses Bonjour for `id`)
-///   relay  wss:// URL of the relay (optional)
+///   relay  the relay's address (optional; `Relay.accepts`: wss://, or
+///          ws:// to this device when testing against a local relay)
 ///
 /// The secret makes the code a credential: whoever photographs it can
 /// pair until it's used or dismissed.
@@ -26,8 +27,9 @@ public struct PairingCode: Equatable, Sendable {
         self.macKey = macKey; self.secret = secret; self.name = name; self.lan = lan; self.relay = relay
     }
 
-    /// The Mac's stable identity on the network (Bonjour, relay room):
-    /// derived from its key, so it can't be claimed without the key.
+    /// The Mac's stable identity on the network (Bonjour): derived from its
+    /// key, so it can't be claimed without the key. (The relay room is
+    /// derived differently, `Relay.room`: this id is broadcast.)
     public var macID: String { PairingCode.macID(for: macKey) }
 
     public static func macID(for key: Data) -> String {
@@ -112,7 +114,7 @@ public struct PairingCode: Equatable, Sendable {
         guard let secret = value("s").flatMap(Data.init(base64URL:)), secret.count == 32
         else { throw Problem.malformed("s") }
         let relay = value("relay").flatMap(URL.init(string:))
-        if let relay, relay.scheme != "wss" { throw Problem.malformed("relay must be wss://") }
+        if let relay, !Relay.accepts(relay) { throw Problem.malformed("relay must be wss://") }
         self.init(macKey: key, secret: secret, name: PairingCode.cleanName(value("n")),
                   lan: value("lan")?.split(separator: ",").map(String.init) ?? [], relay: relay)
     }
