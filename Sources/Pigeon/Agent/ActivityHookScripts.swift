@@ -6,7 +6,7 @@ import Foundation
 extension ActivityHooks {
     /// Bumped whenever the script or extension changes; installed copies
     /// without the current marker are rewritten on launch.
-    static let reporterVersionMarker = "pigeon-activity-v5"
+    static let reporterVersionMarker = "pigeon-activity-v6"
 
     /// `pigeon-activity <event> <source> [hook-input.json]`
     ///
@@ -27,10 +27,10 @@ extension ActivityHooks {
     /// decision. Printing nothing leaves the host's own prompt in charge.
     static let reporterScript = """
         #!/bin/sh
-        # pigeon-activity-v5
-        # (supersedes pigeon-activity-v4 and pigeon-activity-v3: older Pigeon
-        # builds look for those markers and must keep accepting this script
-        # instead of rewriting it)
+        # pigeon-activity-v6
+        # (supersedes pigeon-activity-v5, pigeon-activity-v4 and
+        # pigeon-activity-v3: older Pigeon builds look for those markers and
+        # must keep accepting this script instead of rewriting it)
         # pigeon-activity — installed by Pigeon (Settings → Agent).
         # Reports coding-agent state to the Pigeon tab that launched the
         # agent. Called as:
@@ -40,7 +40,7 @@ extension ActivityHooks {
         # printed on stdout; no output keeps the agent's own prompt.
         # Outside Pigeon this silently no-ops.
         [ -n "$PIGEON_AGENT_PORT" ] && [ -n "$PIGEON_AGENT_TOKEN" ] && [ -n "$PIGEON_SURFACE_ID" ] || exit 0
-        case "$1" in ping|busy|idle|attention|permission) ;; *) exit 0 ;; esac
+        case "$1" in ping|busy|idle|attention|permission|subagent) ;; *) exit 0 ;; esac
         case "$2" in pi|claude-code|codex) ;; *) exit 0 ;; esac
 
         if [ -n "${3:-}" ] && [ -f "$3" ]; then
@@ -93,10 +93,10 @@ extension ActivityHooks {
     static let piExtensionSource = #"""
         import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-        // pigeon-activity-v5
-        // (supersedes pigeon-activity-v4 and pigeon-activity-v3: older Pigeon
-        // builds look for those markers and must keep accepting this file
-        // instead of rewriting it)
+        // pigeon-activity-v6
+        // (supersedes pigeon-activity-v5, pigeon-activity-v4 and
+        // pigeon-activity-v3: older Pigeon builds look for those markers and
+        // must keep accepting this file instead of rewriting it)
         // pigeon-activity — installed by Pigeon (Settings → Agent).
         // Reports pi's run state to the Pigeon tab that launched it: the
         // sidebar spinner, the message outline, the final reply of each

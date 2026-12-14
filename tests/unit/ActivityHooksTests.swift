@@ -28,6 +28,10 @@ func activityHooksTests(_ t: Harness) {
         t.equal(commands(claude, "Notification"), [
             "$HOME/.config/pigeon/hooks/pigeon-activity attention claude-code # pigeon-activity-v2",
         ])
+        t.equal(commands(claude, "SubagentStop"), [
+            "$HOME/.config/pigeon/hooks/pigeon-activity subagent claude-code # pigeon-activity-v2",
+        ])
+        t.equal(commands(codex, "SubagentStop"), [], "Codex has no background subagents")
         t.equal(commands(codex, "PermissionRequest"), [
             "$HOME/.config/pigeon/hooks/pigeon-activity permission codex # pigeon-activity-v2",
         ])

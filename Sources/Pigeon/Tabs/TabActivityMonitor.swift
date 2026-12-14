@@ -36,6 +36,12 @@ final class TabActivityMonitor {
         /// through a plugin, `claude -p` from a tool — inherits the tab's
         /// environment and reports here too; its events are not the tab's.
         fileprivate var agentProcess: pid_t?
+        /// A turn of the agent's is running (busy, not yet idle).
+        fileprivate var turnActive = false
+        /// Background subagents (Claude Code) that were still running when
+        /// the agent's last turn ended. The tab stays busy until the turn
+        /// that takes their reports ends, or each of them has stopped.
+        fileprivate var backgroundSubagents: Set<String> = []
 
         fileprivate var accumulatedWorkSeconds: TimeInterval = 0
         fileprivate var busyStartedAt: Date?
@@ -153,15 +159,28 @@ final class TabActivityMonitor {
                 record(prompt: prompt, in: &activity)
                 outline.append(prompt: prompt, source: source)
             }
+            activity.turnActive = true
             tab.isBusy = true
 
         case "idle":
-            finishBusyInterval(in: &activity, at: now)
+            activity.turnActive = false
             activity.lastEventAt = now
             outline.endSession()
-            tab.isBusy = false
-            if wasBusy, !isViewed(tab, in: manager) {
-                tab.hasUnread = true
+            // The turn is over, the work may not be: background subagents
+            // the agent left running keep the tab busy.
+            activity.backgroundSubagents = report.ended ? [] : Set(report.runningSubagents ?? [])
+            if activity.backgroundSubagents.isEmpty {
+                settle(tab, in: manager, activity: &activity, wasBusy: wasBusy, at: now)
+            }
+
+        case "subagent":
+            // A subagent stopped. Only the background ones the last turn
+            // left running matter; when the last of them is gone with no
+            // turn running (killed: no turn takes its report), work is over.
+            guard let id = report.agentID, activity.backgroundSubagents.remove(id) != nil else { break }
+            activity.lastEventAt = now
+            if activity.backgroundSubagents.isEmpty, !activity.turnActive {
+                settle(tab, in: manager, activity: &activity, wasBusy: wasBusy, at: now)
             }
 
         case "attention":
@@ -177,6 +196,8 @@ final class TabActivityMonitor {
             // process that died without delivering idle. Do not count
             // that unknown gap as real work time.
             activity.busyStartedAt = nil
+            activity.turnActive = false
+            activity.backgroundSubagents = []
             activity.lastEventAt = now
             outline.endSession()
             tab.isBusy = false
@@ -191,11 +212,16 @@ final class TabActivityMonitor {
             tab \(tab.id.uuidString.prefix(8), privacy: .public): \
             busy \(wasBusy, privacy: .public) → \(tab.isBusy, privacy: .public)\
             \(continuesSession ? ", continues the session" : "", privacy: .public)\
-            \(report.selfStarted ? ", a turn the agent started" : "", privacy: .public) \
+            \(report.selfStarted ? ", a turn the agent started" : "", privacy: .public)\
+            \(activity.backgroundSubagents.isEmpty ? "" : ", waiting on background subagents \(activity.backgroundSubagents.sorted())", privacy: .public) \
             agent \(agent.map { String($0) } ?? "-", privacy: .public) \
             chain \(chain.map { "\($0.pid)/\($0.name)" }.joined(separator: " < "), privacy: .public)\
             \(insideApp ? "" : " (outside Pigeon)", privacy: .public)
             """)
+        // A subagent's stop is the spinner's business only: the
+        // conversation, its waiting state and the typing guard follow the
+        // agent's own turns.
+        guard event != "subagent" else { return true }
         AgentSessions.shared.record(
             report, surfaceID: surfaceID,
             foregroundGroup: foreground,
@@ -232,6 +258,18 @@ final class TabActivityMonitor {
         NSApp.isActive
             && manager.selectedTabID == tab.id
             && tab.surfaceView.window?.isKeyWindow == true
+    }
+
+    /// The agent's work is over: stop the spinner, and mark the tab
+    /// unread when it was working and nobody was looking.
+    private func settle(
+        _ tab: TerminalTab, in manager: TabManager, activity: inout Activity, wasBusy: Bool, at now: Date
+    ) {
+        finishBusyInterval(in: &activity, at: now)
+        tab.isBusy = false
+        if wasBusy, !isViewed(tab, in: manager) {
+            tab.hasUnread = true
+        }
     }
 
     private func finishBusyInterval(in activity: inout Activity, at now: Date) {

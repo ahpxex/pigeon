@@ -341,6 +341,54 @@ try {
   check("…its reply is recorded without a prompt",
     selfStarted?.prompt === null && selfStarted?.reply === "task done", JSON.stringify(selfStarted));
 
+  // A turn can end with background subagents still at work: Claude Code's
+  // Stop lists them (background_tasks). The tab stays busy until the turn
+  // that takes their reports ends — or, killed, until each has stopped.
+  // Background shell commands (a dev server) don't count.
+  const running = (...ids: string[]) =>
+    ids.map((id) => ({ id, type: "subagent", status: "running", agent_type: "general-purpose" }));
+  const shell = { id: "sh-1", type: "shell", status: "running" };
+  const conv = { session_id: "conv-2" };
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "start a helper", ...conv }).output;
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "launched", ...conv,
+    background_tasks: [...running("sa-1"), shell, { id: "sa-0", type: "subagent", status: "completed" }],
+  }).output;
+  check("a turn that leaves a background subagent running keeps the tab busy", (await tab())?.busy === true);
+  mine = await mySession();
+  check("…its session reads working, still messageable, the turn's reply recorded",
+    mine?.state === "working" && mine?.can_send === true
+      && (await pigeonJSON("show", shortID)).exchanges.at(-1)?.reply === "launched", JSON.stringify(mine));
+  await fire("subagent", "claude-code", { hook_event_name: "SubagentStop", agent_id: "internal-1", agent_type: "", ...conv }).output;
+  check("another subagent's stop changes nothing", (await tab())?.busy === true);
+  const submitsBeforeHandBack = await mySubmits();
+  await fire("busy", "claude-code", {
+    hook_event_name: "UserPromptSubmit", ...conv,
+    prompt: '<agent-message from="sa-1">\n[Subagent hand-back] done\n</agent-message>',
+  }).output;
+  await fire("subagent", "claude-code", { hook_event_name: "SubagentStop", agent_id: "sa-1", ...conv }).output;
+  check("the turn that takes its report is busy, and no submission",
+    (await tab())?.busy === true && (await mySubmits()) === submitsBeforeHandBack);
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "it finished", background_tasks: [], ...conv,
+  }).output;
+  check("…and its end ends the work", (await tab())?.busy === false);
+
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "two helpers", ...conv }).output;
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "launched two", background_tasks: running("sa-2", "sa-3"), ...conv,
+  }).output;
+  await fire("subagent", "claude-code", { hook_event_name: "SubagentStop", agent_id: "sa-2", ...conv }).output;
+  check("killed background subagents: busy while one is left", (await tab())?.busy === true);
+  await fire("subagent", "claude-code", { hook_event_name: "SubagentStop", agent_id: "sa-3", ...conv }).output;
+  check("…idle once the last has stopped", (await tab())?.busy === false);
+
+  await fire("busy", "claude-code", { hook_event_name: "UserPromptSubmit", prompt: "start the server", ...conv }).output;
+  await fire("idle", "claude-code", {
+    hook_event_name: "Stop", last_assistant_message: "running", background_tasks: [shell], ...conv,
+  }).output;
+  check("a background shell command doesn't keep the tab busy", (await tab())?.busy === false);
+
   // --- attention -------------------------------------------------------------
   await fire("attention", "claude-code", {
     hook_event_name: "Notification", notification_type: "idle_prompt", message: "Claude is waiting",

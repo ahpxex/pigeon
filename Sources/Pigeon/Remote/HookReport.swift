@@ -15,7 +15,8 @@ struct HookReport {
     /// the user. Claude Code fires UserPromptSubmit for a turn it starts on
     /// a background task's notification, with its <task-notification>
     /// envelope as the "prompt" (the transcript marks that entry with
-    /// `origin.kind == "task-notification"`).
+    /// `origin.kind == "task-notification"`), and for the turn that takes
+    /// a background subagent's final report (<agent-message from="…">).
     let selfStarted: Bool
     /// The agent's final message of the turn (idle).
     let reply: String?
@@ -36,9 +37,16 @@ struct HookReport {
     /// The host's name for the hook that fired (Claude Code, Codex:
     /// `hook_event_name`), for the activity log.
     let hostEvent: String?
+    /// idle (Claude Code's Stop): the background subagents still running
+    /// as the turn ends — Claude Code lists its background tasks with the
+    /// Stop. nil when the host doesn't say. Background shell commands
+    /// (a dev server) aren't counted: they run until someone stops them.
+    let runningSubagents: [String]?
+    /// subagent (SubagentStop): the subagent that finished.
+    let agentID: String?
 
-    static let events: Set<String> = ["busy", "idle", "ping", "attention"]
-    private static let notificationEnvelope = "<task-notification>"
+    static let events: Set<String> = ["busy", "idle", "ping", "attention", "subagent"]
+    private static let selfStartedEnvelopes = ["<task-notification>", "<agent-message "]
 
     init?(json: [String: Any]) {
         // The reporter splices pigeon_* keys in last; they are the
@@ -49,7 +57,9 @@ struct HookReport {
         self.event = event
         source = (json["pigeon_source"] as? String) ?? (json["source"] as? String)
         let prompt = Self.text(json["prompt"])
-        selfStarted = prompt?.hasPrefix(Self.notificationEnvelope) == true
+        selfStarted = prompt.map { prompt in
+            Self.selfStartedEnvelopes.contains { prompt.hasPrefix($0) }
+        } ?? false
         self.prompt = selfStarted ? nil : prompt
         reply = Self.text(json["last_assistant_message"]) ?? Self.text(json["reply"])
         message = Self.text(json["message"])
@@ -59,6 +69,16 @@ struct HookReport {
             || json["ended"] as? Bool == true
         sessionID = Self.text(json["session_id"])
         hostEvent = json["hook_event_name"] as? String
+        runningSubagents = (json["background_tasks"] as? [Any]).map { tasks in
+            tasks.compactMap { task in
+                guard let task = task as? [String: Any],
+                      task["type"] as? String == "subagent",
+                      task["status"] as? String == "running"
+                else { return nil }
+                return Self.text(task["id"])
+            }
+        }
+        agentID = Self.text(json["agent_id"])
     }
 
     /// Convenience for callers that only have the core fields (driver).
@@ -74,6 +94,8 @@ struct HookReport {
         ended = false
         sessionID = nil
         hostEvent = nil
+        runningSubagents = nil
+        agentID = nil
     }
 
     /// Claude Code notifications that do not mean "blocked on the user".

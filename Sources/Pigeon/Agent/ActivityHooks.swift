@@ -157,6 +157,11 @@ enum ActivityHooks {
         switch source {
         case .claudeCode:
             hooks.append(JSONHook(event: "Notification", action: "attention"))
+            // A background subagent that ends without the turn that takes
+            // its report (killed): the spinner can't wait for that turn.
+            // A new action, not idle: older Pigeon builds share these hooks
+            // and would take it for the end of the main turn.
+            hooks.append(JSONHook(event: "SubagentStop", action: "subagent"))
         case .codex:
             // Esc interrupts a Codex turn without a Stop event. Codex caps
             // Interrupt hooks at 3 s (default 1 s).
