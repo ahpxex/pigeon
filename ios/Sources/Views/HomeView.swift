@@ -4,20 +4,14 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
 
+    private func startPairing() {
+        model.pairing = .idle
+        model.showPairing = true
+    }
+
     var body: some View {
         NavigationStack(path: $model.path) {
             List {
-                if model.sessions.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("No Mac yet").font(.headline)
-                            Text("On your Mac, open Pigeon → Settings → iPhone, turn it on and choose "
-                                 + "Pair an iPhone. Then scan the code here.")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
                 ForEach(model.sessions) { session in
                     NavigationLink(value: AppModel.Route.mac(session.id)) {
                         MacRow(session: session)
@@ -27,13 +21,16 @@ struct HomeView: View {
                     }
                 }
             }
+            .overlay {
+                if model.sessions.isEmpty { NoMacYet(pair: startPairing) }
+            }
             .navigationTitle("Pigeon")
+            // On the row of the toolbar's button, not on a row of its own
+            // under it (the large title's place).
+            .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        model.pairing = .idle
-                        model.showPairing = true
-                    } label: {
+                    Button(action: startPairing) {
                         Label("Pair a Mac", systemImage: "plus")
                     }
                 }
@@ -95,6 +92,36 @@ struct StatusLine: View {
             Text("Reconnecting — \(reason)").font(.caption).foregroundStyle(.orange).lineLimit(2)
         case .refused(let reason):
             Text(reason).font(.caption).foregroundStyle(.red).lineLimit(3)
+        }
+    }
+}
+
+/// The first screen, before any Mac is paired: what Pigeon is for and
+/// how to pair one.
+private struct NoMacYet: View {
+    let pair: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label {
+                Text("No Mac yet")
+            } icon: {
+                Image("Logo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 88, height: 88)
+                    // The app icon's shape.
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(.separator, lineWidth: 0.5))
+                    .accessibilityHidden(true)
+            }
+        } description: {
+            Text("On your Mac, open Pigeon → Settings → iPhone, turn it on and choose "
+                 + "Pair an iPhone. Then scan the code here.")
+        } actions: {
+            Button("Pair a Mac", action: pair)
+                .buttonStyle(.borderedProminent)
         }
     }
 }
