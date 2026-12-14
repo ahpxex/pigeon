@@ -38,7 +38,9 @@ enum ClaudeTools {
             let full = detail ?? summary.flatMap { $0.count > 120 || $0.contains("\n") ? $0 : nil }
             return ToolCall(name: TranscriptText.line(name, limit: 120), summary: line,
                             purpose: purpose.map { TranscriptText.line($0, limit: 300) },
-                            detail: full.map { TranscriptText.clip(TranscriptText.output($0), head: detailHead, tail: 0) })
+                            // The input says what runs: nothing in it is
+                            // stripped or hidden (output() is for results).
+                            detail: full.map { TranscriptText.clip(VisibleText.visible($0), head: detailHead, tail: 0) })
         }
         switch name {
         case "Bash":

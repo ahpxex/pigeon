@@ -35,7 +35,7 @@ final class TranscriptFileTests: XCTestCase {
 
     private func wait(_ reports: Reports, file: StaticString = #filePath, line: UInt = #line,
                       until condition: (TranscriptWindow) -> Bool) {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(10)  // slow CI runners
         while Date() < deadline {
             if let latest = reports.latest, condition(latest) { return }
             Thread.sleep(forTimeInterval: 0.02)

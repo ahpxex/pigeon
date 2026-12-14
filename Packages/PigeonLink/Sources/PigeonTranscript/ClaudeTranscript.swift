@@ -146,30 +146,46 @@ public final class ClaudeTranscript: TranscriptReader {
 
     /// What a user row's text is: a prompt, a notice, or the agent's
     /// context (nil).
+    /// The row's own fields say what it is when it has them (`turnOrigin`,
+    /// `origin.kind`): a prompt the user typed stays a prompt even if it
+    /// quotes an envelope. Only rows without them (older versions) are
+    /// told apart by their text.
     private func userText(_ text: String, entry: [String: Any], origin: String?) -> Piece? {
         if entry["isCompactSummary"] as? Bool == true { return nil }
-        if origin == "task-notification" || text.hasPrefix("<task-notification>") {
-            let summary = Self.tag("summary", in: text)
-            return .notice(TranscriptText.cut(TranscriptText.prose(summary ?? "A background task finished"),
-                                              limit: Self.noticeLimit))
+        let turn = entry["turnOrigin"] as? String
+        let meta = entry["isMeta"] as? Bool == true
+        if turn == "human", !meta { return prompt(text) }
+        if origin == "task-notification" || turn == "task_notification" { return taskNotice(text) }
+        if origin == "peer" { return handbackNotice(entry) }
+        if turn != nil || origin != nil || meta {
+            return text.hasPrefix("[Request interrupted by user") && !meta ? .notice("Interrupted") : nil
         }
-        if origin == "peer" || text.contains("<agent-message ") {
-            let report = ((entry["origin"] as? [String: Any])?["handbackReportText"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let notice = report.map { $0.isEmpty ? "A background agent reported back" : "A background agent reported back:\n\($0)" }
-            return .notice(TranscriptText.cut(TranscriptText.prose(notice ?? "A background agent reported back"),
-                                              limit: Self.noticeLimit))
+        // Rows without turnOrigin or origin.
+        if text.hasPrefix("<task-notification>") { return taskNotice(text) }
+        if text.hasPrefix("Another Claude session sent a message:"), text.contains("<agent-message ") {
+            return handbackNotice(entry)
         }
-        if entry["isMeta"] as? Bool == true { return nil }
         if text.hasPrefix("[Request interrupted by user") { return .notice("Interrupted") }
-        if let turn = entry["turnOrigin"] as? String {
-            guard turn == "human" else { return nil }
-        } else if Self.isEnvelope(text) {
-            // Versions without turnOrigin: slash-command echoes and the
-            // like are tagged text.
-            return nil
-        }
-        return .prompt(TranscriptText.cut(TranscriptText.prose(text), limit: Self.promptLimit))
+        // Slash-command echoes and the like are tagged text.
+        if Self.isEnvelope(text) { return nil }
+        return prompt(text)
+    }
+
+    private func prompt(_ text: String) -> Piece {
+        .prompt(TranscriptText.cut(TranscriptText.prose(text), limit: Self.promptLimit))
+    }
+
+    private func taskNotice(_ text: String) -> Piece {
+        let summary = Self.tag("summary", in: text)
+        return .notice(TranscriptText.cut(TranscriptText.prose(summary ?? "A background task finished"),
+                                          limit: Self.noticeLimit))
+    }
+
+    private func handbackNotice(_ entry: [String: Any]) -> Piece {
+        let report = ((entry["origin"] as? [String: Any])?["handbackReportText"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let notice = report.isEmpty ? "A background agent reported back" : "A background agent reported back:\n\(report)"
+        return .notice(TranscriptText.cut(TranscriptText.prose(notice), limit: Self.noticeLimit))
     }
 
     private func assistant(_ entry: [String: Any]) -> [Piece] {

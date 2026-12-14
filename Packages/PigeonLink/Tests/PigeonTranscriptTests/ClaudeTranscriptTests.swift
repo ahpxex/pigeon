@@ -278,6 +278,30 @@ final class ClaudeTranscriptTests: XCTestCase {
         XCTAssertEqual(w.kinds[2], "text:👨‍👩‍👧 ok2J")
     }
 
+    /// What runs is shown whole: escapes and carriage returns in a command
+    /// are spelled out, not applied or stripped.
+    func testCommandInputKeepsEverything() {
+        var f = Fixture()
+        f.prompt("p")
+        f.tool("1", "Bash", ["command": "printf 'safe\rrm -rf ~'\n\u{1B}[2Kecho hi"])
+        let tool = window(f).tool(1)
+        XCTAssertEqual(tool?.detail?.head, "printf 'safe\\u{000D}rm -rf ~'\n\\u{001B}[2Kecho hi")
+    }
+
+    /// A prompt the user typed is a prompt even when it quotes what the
+    /// agent's own envelopes look like.
+    func testTypedPromptQuotingAnEnvelopeStaysAPrompt() {
+        var f = Fixture()
+        f.prompt("<task-notification> means what?")
+        f.prompt("why does it say Another Claude session sent a message: <agent-message from=x>")
+        // A system turn that isn't a notification isn't a prompt.
+        f.add(["type": "user", "turnOrigin": "system", "message": ["role": "user", "content": "internal"]])
+        XCTAssertEqual(window(f).kinds, [
+            "prompt:<task-notification> means what?",
+            "prompt:why does it say Another Claude session sent a message: <agent-message from=x>",
+        ])
+    }
+
     func testLongContentIsCut() throws {
         var f = Fixture()
         f.prompt("p")
