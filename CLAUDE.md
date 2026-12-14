@@ -114,7 +114,8 @@ Packages/
     ├── CheckSupport / mirror-check   # mirror-e2e 的副本：跟随 driver /mirror，与新快照逐格比对
     └── link-check                    # mobile-e2e 的替身手机：跑的就是 PigeonPhone，真 TCP + 真 Noise
 ios/                         # iPhone app（独立 xcodegen 工程 ios/project.yml；工程与 ios/build 都 gitignore）
-└── Sources/{App,Views,Terminal,Agent}/ # AppModel/MacSession/MacStore/Automation；配对与列表；TerminalView/Canvas/键盘栏；agent tab 的聊天界面
+├── Sources/{App,Views,Terminal,Agent}/ # AppModel/MacSession/MacStore/Automation；配对与列表；TerminalView/Canvas/键盘栏；agent tab 的聊天界面
+└── Resources/Assets.xcassets # AppIcon + Logo（scripts/make-ios-icon.swift 生成）
 scripts/toolchain.env        # GHOSTTY_TAG / ZIG_VERSION / zig 校验和的唯一出处
 tests/unit/                  # scripts/unit-tests 的单测（只编 Foundation 源文件，临时 home）
 vendor/                      # 全部 gitignore，由 scripts/setup.sh 重建
@@ -162,7 +163,7 @@ open build/Build/Products/Debug/Pigeon.app   # 或从 Xcode 跑
 
 Debug 构建是独立的 app "**Pigeon Dev**"，与安装在 /Applications 的生产版并行运行、互不干扰：
 
-- **身份**：Debug 的 bundle id 是 `dev.ahpx.pigeon.dev`（Release 是 `dev.ahpx.pigeon`），project.yml 按构建配置区分。不同 bundle id 意味着：独立 UserDefaults（窗口 frame/侧边栏/AppSettings/Provider 列表全自动隔离）、独立 LaunchServices 身份（`open` 会启动新实例而不是激活生产版）。名字（"Pigeon Dev"）与图标（DEV 角标，`AppIconDev.appiconset`）也按配置区分；换了底图后跑 `/usr/bin/swift scripts/make-dev-icon.swift` 重新生成角标图标。
+- **身份**：Debug 的 bundle id 是 `dev.ahpx.pigeon.dev`（Release 是 `dev.ahpx.pigeon`），project.yml 按构建配置区分。不同 bundle id 意味着：独立 UserDefaults（窗口 frame/侧边栏/AppSettings/Provider 列表全自动隔离）、独立 LaunchServices 身份（`open` 会启动新实例而不是激活生产版）。名字（"Pigeon Dev"）与图标（DEV 角标，`AppIconDev.appiconset`）也按配置区分；换了底图后跑 `/usr/bin/swift scripts/make-dev-icon.swift` 重新生成角标图标，再跑 `/usr/bin/swift scripts/make-ios-icon.swift` 重新生成 iPhone app 的图标与 Logo（`ios/Resources/Assets.xcassets`：从 Mac 图标裁出圆角底板、铺满不透明的 1024 方图，底板的圆角边缘羽化进底板色——iOS 自己切圆角，图标不能透明）。
 - **配置目录**：由 bundle id 后缀派生（`App/AppVariant.swift`，唯一事实来源，不用 #if DEBUG——Release 构建无论怎么跑都是生产行为）。dev 用 `~/.config/pigeon-dev/`，首启从生产目录播种：kernel config 复制生产 config（其次才是 Ghostty 的），credentials.json 复制一份（0600，AgentSettings init 时播种）——是复制不是共享，两边永不互写。
 - **pigeonctl 只认 dev 实例**：pgrep/pkill 按可执行文件完整路径匹配（`build/Build/Products/Debug/...`），`quit` 永远不会杀到生产版。驱动端口用 `open --env` 随进程注入（老的 `launchctl setenv` 是用户级全局变量，会泄漏给同窗口期启动的生产实例，别改回去）。
 - **AgentServer 端口是系统分配的临时端口**（port 0 + 等 listener .ready 后读回），不是固定 8791 —— 固定端口在双实例下必撞，且 NWListener 的坑：创建不报错、start 之后 state 回调才报 bind 失败，天真的扫描会"绑上"别的实例占的端口，流量静默串门（已踩过：dev 的 /ask 全 403，因为打到了生产实例）。端口本来就逐 surface 注入 env，没有任何东西需要它可预测。bind 失败后 30 s 内不重试（期间 `port` 读作 0）：每个新 tab 都会读 port，失败的 bind 最多阻塞主线程 5 s。
