@@ -40,7 +40,10 @@ const PATH = /^\/v1\/([0-9a-f]{32})\/(mac|phone)$/;
 const MAX_RECORD = 65535;
 const MAX_PHONES = 8;
 const MAX_PENDING = 4;
-const OPENS_PER_MINUTE = 30;
+/** Phone connections one address may open per minute. Per address, not
+ *  per room: a room-wide budget is one anybody who knows the room can
+ *  spend for everyone. */
+const OPENS_PER_MINUTE = 12;
 const PROOF_DEADLINE_MS = 10_000;
 
 const encoder = new TextEncoder();
@@ -76,10 +79,10 @@ type Seat =
   | { role: "gone" };
 
 export class Room extends DurableObject<Env> {
-  /** Recent phone arrivals (ms), for the open rate. In memory only: it
-   *  starts over when the room wakes, which only happens after a quiet
-   *  spell anyway. */
-  private opens: number[] = [];
+  /** Recent phone arrivals (ms) by client address, for the open rate.
+   *  In memory only: it starts over when the room wakes, which only
+   *  happens after a quiet spell anyway. */
+  private opens = new Map<string, number[]>();
 
   async fetch(request: Request): Promise<Response> {
     const [, room, side] = PATH.exec(new URL(request.url).pathname) ?? [];
@@ -88,7 +91,7 @@ export class Room extends DurableObject<Env> {
     if (side === "mac") {
       await this.challenge(server, room);
     } else {
-      this.admitPhone(server);
+      this.admitPhone(server, request.headers.get("CF-Connecting-IP") ?? "unknown");
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -96,9 +99,13 @@ export class Room extends DurableObject<Env> {
   // MARK: The Mac's seat
 
   private async challenge(socket: WebSocket, room: string) {
-    if (this.sockets("pending").length >= MAX_PENDING) {
-      socket.close(4429, "too many connections waiting to prove the Mac");
-      return;
+    // Room for one more: the oldest waiting connection gives way rather
+    // than the new one, so connections that never prove can't keep the
+    // real Mac from getting a challenge (it answers within a round trip).
+    const pending = this.sockets("pending");
+    if (pending.length >= MAX_PENDING) {
+      const oldest = pending.reduce((a, b) => (since(a) <= since(b) ? a : b));
+      retire(oldest, 4429, "too many connections waiting to prove the Mac");
     }
     const pair = (await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
     const key = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
@@ -160,19 +167,25 @@ export class Room extends DurableObject<Env> {
 
   // MARK: Phones
 
-  private admitPhone(socket: WebSocket) {
+  private admitPhone(socket: WebSocket, address: string) {
     const mac = this.sockets("mac")[0];
     if (!mac) {
       socket.close(4404, "the Mac isn't connected to the relay");
       return;
     }
+    // Sessions that never complete the Noise handshake don't hold a slot
+    // for long: the Mac closes them after its handshake deadline.
     const now = Date.now();
-    this.opens = this.opens.filter((at) => now - at < 60_000);
-    if (this.sockets("phone").length >= MAX_PHONES || this.opens.length >= OPENS_PER_MINUTE) {
+    for (const [key, times] of this.opens) {
+      const recent = times.filter((at) => now - at < 60_000);
+      if (recent.length) this.opens.set(key, recent); else this.opens.delete(key);
+    }
+    const recent = this.opens.get(address) ?? [];
+    if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE) {
       socket.close(4429, "too many connections to this Mac");
       return;
     }
-    this.opens.push(now);
+    this.opens.set(address, [...recent, now]);
     const used = new Set(this.sockets("phone").map((phone) => (phone.deserializeAttachment() as { session: number }).session));
     let session: number;
     do {
@@ -270,6 +283,10 @@ export class Room extends DurableObject<Env> {
   private phone(session: number): WebSocket | undefined {
     return this.sockets("phone").find((socket) => (socket.deserializeAttachment() as { session: number }).session === session);
   }
+}
+
+function since(socket: WebSocket): number {
+  return (socket.deserializeAttachment() as { since?: number } | null)?.since ?? 0;
 }
 
 function retire(socket: WebSocket, code: number, reason: string) {

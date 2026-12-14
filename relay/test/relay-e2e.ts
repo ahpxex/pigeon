@@ -48,6 +48,7 @@ async function waitForRelay() {
 // MARK: Clients
 
 type Message = string | Uint8Array;
+let clients = 0;
 
 /** A minimal RFC 6455 client over a raw TCP socket. It treats a close
  *  frame as the end of the connection — as Pigeon's own clients do —
@@ -66,7 +67,10 @@ class Client {
   private fragments: { opcode: number; parts: Uint8Array[] } | null = null;
   private wake = () => {};
 
-  constructor(path: string) {
+  /** `address` is the client address the relay sees (CF-Connecting-IP,
+   *  which Cloudflare sets in production); each client gets its own by
+   *  default, as phones out in the world would. */
+  constructor(path: string, address = `10.0.${Math.floor(++clients / 250)}.${clients % 250}`) {
     const key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64");
     const [host, port] = base.split(":");
     Bun.connect({
@@ -76,7 +80,7 @@ class Client {
         open: (socket) => {
           this.socket = socket;
           socket.write(`GET ${path} HTTP/1.1\r\nHost: ${base}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
-            + `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+            + `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nCF-Connecting-IP: ${address}\r\n\r\n`);
         },
         data: (_socket, data) => this.received(new Uint8Array(data)),
         close: () => this.finish(1006, "connection dropped"),
@@ -364,6 +368,27 @@ try {
   }
 
   {
+    // One address opening phone after phone.
+    let refused = 0;
+    for (let index = 0; index < 13; index++) {
+      const phone = new Client(`/v1/${key.room}/phone`, "203.0.113.7");
+      if ((await phone.json())?.t === "ready") {
+        await mac.json();
+        phone.close(1000);
+        await mac.json();
+      } else if ((await phone.closeCode()) === 4429) {
+        refused++;
+      }
+    }
+    check(refused === 1, `one address gets twelve phone connections a minute (${refused} refused of 13)`);
+    const elsewhere = new Client(`/v1/${key.room}/phone`);
+    check((await elsewhere.json())?.t === "ready", "while others still get through");
+    await mac.json();
+    elsewhere.close(1000);
+    await mac.json();
+  }
+
+  {
     // The Mac reconnects (its old connection silently dropped, say).
     const phone = new Client(`/v1/${key.room}/phone`);
     await phone.json();
@@ -395,8 +420,9 @@ try {
       pending.push(waiting);
     }
     const fifth = new Client(`/v1/${key.room}/mac`);
-    check((await fifth.closeCode()) === 4429, "a fifth connection waiting to prove is turned away");
-    const codes = await Promise.all(pending.map((waiting) => waiting.closeCode(15_000)));
+    check((await fifth.json())?.t === "challenge", "a fifth connection waiting to prove still gets a challenge");
+    check((await pending[0].closeCode()) === 4429, "and the oldest one gives way");
+    const codes = await Promise.all([...pending.slice(1), fifth].map((waiting) => waiting.closeCode(15_000)));
     check(codes.every((code) => code === 4408), `connections that never prove are closed after the deadline (${codes})`);
   }
 } catch (error) {
