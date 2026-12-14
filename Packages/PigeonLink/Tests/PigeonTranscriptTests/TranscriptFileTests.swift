@@ -464,4 +464,34 @@ final class TranscriptFileTests: XCTestCase {
         XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent(name).path, sessionID: session,
                                                   format: .claudeCode, root: root))
     }
+
+    func testPiSessionIsLocatedAndFollowed() throws {
+        let root = directory.appendingPathComponent("pi-sessions")
+        let project = root.appendingPathComponent("--tmp-x--")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let session = "019b2f4c-1d2e-7a00-8000-0123456789ab"
+        let name = "2026-12-14T08-30-00-123Z_\(session).jsonl"
+        let path = project.appendingPathComponent(name).path
+        let source = try XCTUnwrap(TranscriptLocation.validated(path: path, sessionID: session, format: .pi, root: root))
+        XCTAssertEqual(source.format, .pi)
+        // Another session's file, or a name of another agent's format.
+        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: "other", format: .pi, root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: project.appendingPathComponent("\(session).jsonl").path,
+                                                  sessionID: session, format: .pi, root: root))
+        XCTAssertNil(TranscriptLocation.validated(path: path, sessionID: session, format: .claudeCode, root: root))
+
+        // Not written until the first message; then followed as it grows.
+        let reports = Reports()
+        let file = TranscriptFile(source: source, onChange: { reports.add($0) })
+        file.start()
+        defer { file.cancel() }
+        var fixture = PiFixture()
+        fixture.prompt("hello")
+        try (fixture.lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: false, encoding: .utf8)
+        wait(reports) { $0.items.map(\.content) == [.prompt("hello")] }
+        let count = fixture.lines.count
+        fixture.reply("hi there")
+        try append(fixture.lines[count...].joined(separator: "\n") + "\n", to: URL(fileURLWithPath: path))
+        wait(reports) { $0.items.map(\.content) == [.prompt("hello"), .text("hi there")] }
+    }
 }

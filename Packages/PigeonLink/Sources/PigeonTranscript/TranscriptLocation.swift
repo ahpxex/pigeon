@@ -7,13 +7,17 @@ public enum TranscriptFormat: String, CaseIterable, Sendable {
     case claudeCode = "claude-code"
     /// `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<session>.jsonl`
     case codex
+    /// `~/.pi/agent/sessions/--<cwd>--/<time>_<session>.jsonl`
+    case pi
 
-    /// Where the agent keeps transcripts by default. (`CLAUDE_CONFIG_DIR`
-    /// and `CODEX_HOME` move them; those sessions aren't read.)
+    /// Where the agent keeps transcripts by default. (`CLAUDE_CONFIG_DIR`,
+    /// `CODEX_HOME` and `PI_CODING_AGENT_DIR` move them; those sessions
+    /// aren't read.)
     public func defaultRoot(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         switch self {
         case .claudeCode: home.appendingPathComponent(".claude/projects")
         case .codex: home.appendingPathComponent(".codex/sessions")
+        case .pi: home.appendingPathComponent(".pi/agent/sessions")
         }
     }
 
@@ -21,6 +25,7 @@ public enum TranscriptFormat: String, CaseIterable, Sendable {
         switch self {
         case .claudeCode: ClaudeTranscript()
         case .codex: CodexTranscript()
+        case .pi: PiTranscript()
         }
     }
 
@@ -29,6 +34,25 @@ public enum TranscriptFormat: String, CaseIterable, Sendable {
         switch self {
         case .claudeCode: name == sessionID + ".jsonl"
         case .codex: Self.codexThread(name, session: sessionID) != nil
+        case .pi: Self.isPiSession(name, session: sessionID)
+        }
+    }
+
+    /// pi names a session's file `<time>_<session>.jsonl`, the time being
+    /// when it was created in ISO 8601 with `:` and `.` made `-`
+    /// (`2026-12-14T08-30-00-123Z`). The session id is usually a UUID, but
+    /// pi takes others (`--session-id`) that may hold `_` and `.`, so
+    /// the name is matched against the reported id, not split.
+    static func isPiSession(_ name: String, session sessionID: String) -> Bool {
+        let stamp = 24
+        guard name == String(name.prefix(stamp)) + "_" + sessionID + ".jsonl" else { return false }
+        return name.prefix(stamp).enumerated().allSatisfy { index, character in
+            switch index {
+            case 4, 7, 13, 16, 19: character == "-"
+            case 10: character == "T"
+            case 23: character == "Z"
+            default: character.isASCII && character.isNumber
+            }
         }
     }
 

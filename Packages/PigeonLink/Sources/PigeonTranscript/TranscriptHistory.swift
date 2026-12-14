@@ -17,7 +17,8 @@ extension TranscriptSource {
     /// from) continues, given its first line.
     public func base(after firstLine: Data, of file: URL) -> TranscriptBase {
         switch format {
-        case .claudeCode: .none
+        // pi's /fork and /clone copy the path into the new file.
+        case .claudeCode, .pi: .none
         case .codex: CodexHistory.base(after: firstLine, of: file, root: root)
         }
     }
