@@ -29,7 +29,7 @@
 // vendor/ghostty-vt-out (scripts/build-ghostty-vt.sh). Turns the iPhone
 // link on for the run and restores the setting; opens and closes its own
 // tabs; unpairs the stand-in phone.
-import { existsSync, mkdtempSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildKitProduct } from "./pigeonkit-build";
@@ -408,6 +408,8 @@ async function agentSessions(phone: Phone, local: string) {
         && last?.reply === "Done **well**.\n\n- one\n- two";
     }), JSON.stringify(state));
 
+    await transcriptTimeline(fire, view);
+
     // Tool approval: held while a phone is paired, decided from it.
     let held = fire("permission", "codex", {
       hook_event_name: "PermissionRequest", tool_name: "Bash",
@@ -530,6 +532,88 @@ async function agentSessions(phone: Phone, local: string) {
       JSON.stringify(result));
   } finally {
     await driver("POST", "/tabs/close", { id: agentTab });
+  }
+}
+
+/// The timeline read from the agent's transcript (a synthetic Claude Code
+/// one, in a test directory the driver makes the transcript root).
+async function transcriptTimeline(
+  fire: (event: string, source: string, input: unknown) => Promise<string>,
+  view: () => Promise<any>,
+) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-transcripts-")));
+  const root = join(base, "projects");
+  const project = join(root, "-tmp-e2e");
+  mkdirSync(project, { recursive: true });
+  const session = `e2e-${crypto.randomUUID()}`;
+  const path = join(project, `${session}.jsonl`);
+  let last: string | null = null;
+  const entry = (fields: Record<string, unknown>, parent: string | null = last) => {
+    const uuid = crypto.randomUUID();
+    appendFileSync(path, JSON.stringify({ ...fields, uuid, parentUuid: parent, sessionId: session }) + "\n");
+    last = uuid;
+    return uuid;
+  };
+  const prompt = (text: string, parent: string | null = last) =>
+    entry({ type: "user", turnOrigin: "human", message: { role: "user", content: text } }, parent);
+  const kinds = (timeline: any[]) => (timeline ?? []).map((item) => {
+    const c = item.content;
+    return c.t === "tool" ? `tool:${c.tool.name}:${c.tool.status}` : c.t === "thinking" ? "thinking" : `${c.t}:${c.text}`;
+  });
+  const sessions = async () => Object.values((await driver("GET", "/mobile/transcripts")).sessions);
+  const report = (id: string, transcript: string) =>
+    fire("idle", "claude-code", { hook_event_name: "Stop", session_id: id, transcript_path: transcript });
+  let state: any;
+  const previousRoot = (await driver("GET", "/mobile/transcripts")).root;
+  await driver("POST", "/mobile/transcripts", { root });
+  try {
+    // A path outside the transcript root isn't read, even named right.
+    const outside = join(base, `${session}.jsonl`);
+    await Bun.write(outside, "");
+    await report(session, outside);
+    check("a transcript outside the agent's transcript folder isn't read", !(await sessions()).includes(outside));
+
+    const first = prompt("tidy up the folder");
+    entry({ type: "attachment", attachment: { type: "hook_success", content: "context, not conversation" } });
+    entry({ type: "assistant", message: { id: "m1", role: "assistant", content: [
+      { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls -la\u202e", description: "List files" } },
+    ] } });
+    await report(session, path);
+    check("the session's own transcript is taken", (await sessions()).includes(path));
+    check("its timeline reaches the phone", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline)) === JSON.stringify(["prompt:tidy up the folder", "tool:Bash:running"])),
+      JSON.stringify(state?.timeline));
+    check("…with the command's invisible characters spelled out",
+      state.timeline?.[1]?.content?.tool?.summary === "ls -la\\u{202E}", JSON.stringify(state.timeline?.[1]));
+
+    // What the agent appends arrives as it's written, no hook needed.
+    entry({ type: "user", message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "toolu_1", content: "\u001b[1mbold\u001b[0m\nnotes.txt", is_error: false },
+    ] } });
+    const reply = entry({ type: "assistant", message: { id: "m2", role: "assistant", content: [{ type: "text", text: "Two **files**." }] } });
+    check("the tool's result and the reply follow", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline))
+        === JSON.stringify(["prompt:tidy up the folder", "tool:Bash:done", "text:Two **files**."])),
+      JSON.stringify(state?.timeline));
+    check("…the output without terminal escapes", state.timeline?.[1]?.content?.tool?.output?.head === "bold\nnotes.txt",
+      JSON.stringify(state.timeline?.[1]));
+
+    // Rewound to the first prompt: what came after leaves the timeline.
+    prompt("actually, just count them", first);
+    check("a rewind replaces what came after", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline))
+        === JSON.stringify(["prompt:tidy up the folder", "prompt:actually, just count them"])),
+      JSON.stringify(state?.timeline));
+    void reply;
+
+    // Another conversation whose transcript can't be read: the old
+    // one's timeline is dropped, not left showing.
+    await report(`e2e-${crypto.randomUUID()}`, "/etc/hosts");
+    check("a new conversation drops the old timeline", await until(async () =>
+      ((state = await view()).timeline ?? []).length === 0), JSON.stringify(state?.timeline));
+  } finally {
+    await driver("POST", "/mobile/transcripts", { root: previousRoot });
+    rmSync(base, { recursive: true, force: true });
   }
 }
 

@@ -11,6 +11,11 @@ import Foundation
 ///   POST /mobile/pair      -> {url}      show a new pairing code
 ///   POST /mobile/pair/end                close the code
 ///   POST /mobile/unpair    <- {id}
+///   GET  /mobile/transcripts -> {root, sessions: {<surface>: path|null}}
+///                              the transcript each agent session reads from
+///   POST /mobile/transcripts <- {root: path|null}  where Claude Code
+///                              transcripts may be read from (null: the real
+///                              ~/.claude/projects); in memory only
 extension DriverServer {
     @MainActor
     func handleMobileRoute(_ request: LocalHTTP.Request) -> LocalHTTP.Response? {
@@ -44,9 +49,32 @@ extension DriverServer {
             service.unpair(id)
             return LocalHTTP.Response(json: Self.mobileState(service))
 
+        case ("GET", "/mobile/transcripts"):
+            return LocalHTTP.Response(json: Self.transcriptState())
+
+        case ("POST", "/mobile/transcripts"):
+            guard let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any],
+                  json.keys.contains("root")
+            else { return LocalHTTP.Response(status: 400, error: "expected {root: path|null}") }
+            if let root = json["root"] as? String {
+                AgentSessions.claudeTranscriptRoot = URL(fileURLWithPath: root)
+            } else {
+                AgentSessions.claudeTranscriptRoot = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent(".claude/projects")
+            }
+            return LocalHTTP.Response(json: Self.transcriptState())
+
         default:
             return nil
         }
+    }
+
+    @MainActor
+    private static func transcriptState() -> [String: Any] {
+        [
+            "root": AgentSessions.claudeTranscriptRoot.path,
+            "sessions": AgentSessions.shared.sessions.mapValues { $0.transcript?.path as Any? ?? NSNull() },
+        ]
     }
 
     @MainActor

@@ -64,6 +64,9 @@ targets:
       # the iPhone app.
       - package: PigeonLink
         product: PigeonText
+      # Coding agents' transcripts read into the phone's timeline.
+      - package: PigeonLink
+        product: PigeonTranscript
     info:
       path: Sources/Pigeon/Info.plist
       properties:

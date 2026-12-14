@@ -44,6 +44,10 @@ struct HookReport {
     let runningSubagents: [String]?
     /// subagent (SubagentStop): the subagent that finished.
     let agentID: String?
+    /// Where the host keeps the conversation's transcript (Claude Code,
+    /// Codex: `transcript_path`). As reported — anyone could send it;
+    /// AgentSessions decides whether it may be read.
+    let transcriptPath: String?
 
     static let events: Set<String> = ["busy", "idle", "ping", "attention", "subagent"]
     private static let selfStartedEnvelopes = ["<task-notification>", "<agent-message "]
@@ -79,6 +83,7 @@ struct HookReport {
             }
         }
         agentID = Self.text(json["agent_id"])
+        transcriptPath = Self.text(json["transcript_path"])
     }
 
     /// Convenience for callers that only have the core fields (driver).
@@ -96,6 +101,7 @@ struct HookReport {
         hostEvent = nil
         runningSubagents = nil
         agentID = nil
+        transcriptPath = nil
     }
 
     /// Claude Code notifications that do not mean "blocked on the user".

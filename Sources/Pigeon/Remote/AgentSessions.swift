@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import PigeonTranscript
 
 /// What each coding-agent session (pi / Claude Code / Codex running in a
 /// Pigeon tab) is doing, built from hook reports only: the conversation
@@ -35,6 +36,11 @@ final class AgentSessions {
         /// Set while the agent is blocked on a question/dialog.
         var attention: String?
         var exchanges: [Exchange] = []
+        /// The conversation's transcript, once a report named one Pigeon
+        /// may read (see `adoptTranscript`), and the host session it
+        /// belongs to.
+        var transcript: URL?
+        var transcriptSession: String?
         private var lastExchangeID = 0
 
         init(source: String) { self.source = source }
@@ -85,6 +91,11 @@ final class AgentSessions {
     static let maxPromptLength = 4_000
     static let maxReplyLength = 20_000
     static let maxEvents = 500
+
+    /// Where Claude Code keeps transcripts; the driver points it at a test
+    /// directory.
+    static var claudeTranscriptRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude/projects")
 
     private(set) var sessions: [String: Session] = [:] {
         didSet { changes.send() }
@@ -149,6 +160,7 @@ final class AgentSessions {
         var session = sessions[surfaceID] ?? Session(source: report.source ?? "agent")
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
+        adoptTranscript(from: report, into: &session)
         if !report.ended {
             // Hooks normally fire while the agent owns the terminal, but
             // an agent run in the background (`claude -p … &`) reports
@@ -234,6 +246,27 @@ final class AgentSessions {
             break
         }
         sessions[surfaceID] = session
+    }
+
+    /// Reports reach here only from the tab's own agent (TabActivityMonitor
+    /// ignores the rest), and the path they name is only taken where
+    /// Claude Code keeps transcripts, named after the reporting session
+    /// (TranscriptLocation). A new conversation (another session id, or
+    /// another agent) drops the previous transcript, even when its own
+    /// can't be read; a path that can't be read yet (the directory is
+    /// made with the first message) is tried again on the next report.
+    private func adoptTranscript(from report: HookReport, into session: inout Session) {
+        guard report.source == "claude-code" else {
+            if report.source != nil { session.transcript = nil; session.transcriptSession = nil }
+            return
+        }
+        guard let sessionID = report.sessionID,
+              sessionID != session.transcriptSession || session.transcript == nil
+        else { return }
+        session.transcriptSession = sessionID
+        session.transcript = report.transcriptPath.flatMap {
+            TranscriptLocation.validated(path: $0, sessionID: sessionID, root: Self.claudeTranscriptRoot)
+        }
     }
 
     func markLaunched(surfaceID: String) {

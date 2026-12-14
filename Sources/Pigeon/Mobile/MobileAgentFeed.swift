@@ -9,10 +9,16 @@ import PigeonText
 /// guarded path as the `pigeon` CLI (AgentActions).
 ///
 /// A phone connection watches tabs; a new watch gets the whole session,
-/// after that only what changed (the status, and new or changed
-/// exchanges). Change signals (sessions and approvals, the watched tabs'
-/// busy marks, tabs closing) settle for a moment and are coalesced, as in
+/// after that only what changed (the status, new or changed exchanges,
+/// and the timeline's new or changed items). Change signals (sessions and
+/// approvals, the watched tabs' busy marks, tabs closing, transcripts the
+/// agent appended to) settle for a moment and are coalesced, as in
 /// MobileTabFeed; nothing polls.
+///
+/// The timeline comes from the agent's transcript (MobileTranscripts),
+/// for sessions whose transcript Pigeon may read (AgentSessions); the
+/// exchanges, from hooks, are always sent too — the phone's outbox goes
+/// by them, and they are all there is for agents without a timeline.
 @MainActor
 final class MobileAgentFeed {
     static let shared = MobileAgentFeed()
@@ -26,6 +32,10 @@ final class MobileAgentFeed {
         var exchanges: [Int: Link.Agent.Exchange] = [:]
         var status: Link.Agent.Status?
         var firstID: Int?
+        /// The timeline the phone has.
+        var items: [String: Link.Agent.Item] = [:]
+        var order: [String] = []
+        var hasOlder = false
     }
 
     /// Per phone connection (MobileLink.Connection.id), per tab id.
@@ -42,7 +52,11 @@ final class MobileAgentFeed {
     func watch(tab: String, by watcher: UUID, push: @escaping Push) {
         var watch = Watch(push: push)
         let (update, _) = makeUpdate(tab: tab, against: &watch, reset: true)
-        guard push(update) else { return }
+        guard push(update) else {
+            // Building the update may have started following a transcript.
+            if watches.isEmpty { MobileTranscripts.shared.keep(only: []) }
+            return
+        }
         let wasIdle = watches.isEmpty
         watches[watcher, default: [:]][tab] = watch
         if wasIdle { start() } else { observeTabs() }
@@ -67,17 +81,20 @@ final class MobileAgentFeed {
         let poke: () -> Void = { [weak self] in self?.scheduleRefresh() }
         AgentSessions.shared.changes.sink { _ in poke() }.store(in: &fixed)
         TabManager.registryChanged.sink { _ in poke() }.store(in: &fixed)
+        MobileTranscripts.shared.changes.sink { _ in poke() }.store(in: &fixed)
         observeTabs()
     }
 
     private func stop() {
         fixed.removeAll()
         perTab.removeAll()
+        MobileTranscripts.shared.keep(only: [])
         pending?.cancel()
         pending = nil
     }
 
-    /// The watched tabs' own changes (busy starts and ends).
+    /// The watched tabs' own changes (busy starts and ends), and their
+    /// transcripts: only those stay followed.
     private func observeTabs() {
         perTab.removeAll()
         let ids = Set(watches.values.flatMap(\.keys))
@@ -85,6 +102,7 @@ final class MobileAgentFeed {
             guard let (_, tab) = MobileTabFeed.owner(of: id) else { continue }
             tab.objectWillChange.sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &perTab)
         }
+        MobileTranscripts.shared.keep(only: Set(ids.compactMap(Self.transcript)))
     }
 
     private func scheduleRefresh() {
@@ -124,11 +142,42 @@ final class MobileAgentFeed {
         let (status, exchanges) = Self.session(tab: id)
         let newer = reset ? exchanges : exchanges.filter { watch.exchanges[$0.id] != $0 }
         let firstID = exchanges.first?.id
+        let timeline = Self.timelineChange(tab: id, against: &watch, reset: reset)
         let changed = reset || !newer.isEmpty || status != watch.status || firstID != watch.firstID
+            || timeline != nil
         watch.exchanges = Dictionary(uniqueKeysWithValues: exchanges.map { ($0.id, $0) })
         watch.status = status
         watch.firstID = firstID
-        return (Link.Agent.Update(tab: id, reset: reset, status: status, exchanges: newer, firstID: firstID), changed)
+        return (Link.Agent.Update(tab: id, reset: reset, status: status, exchanges: newer, firstID: firstID,
+                                  timeline: timeline), changed)
+    }
+
+    /// The tab's timeline change for a phone that has what `watch` says:
+    /// the window's order and the items that are new or changed (all of
+    /// them on a reset); nil when nothing changed. The window is bounded
+    /// in bytes (TranscriptFile), so a reset is too.
+    private static func timelineChange(
+        tab id: String, against watch: inout Watch, reset: Bool
+    ) -> Link.Agent.Timeline? {
+        let window = transcript(of: id).flatMap { MobileTranscripts.shared.window(for: $0) }
+        let items = window?.items ?? []
+        let order = items.map(\.id)
+        let hasOlder = window?.hasOlder ?? false
+        let changed = reset ? items : items.filter { watch.items[$0.id] != $0 }
+        defer {
+            watch.items = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+            watch.order = order
+            watch.hasOlder = hasOlder
+        }
+        if reset { return items.isEmpty ? nil : Link.Agent.Timeline(order: order, items: items, hasOlder: hasOlder) }
+        guard !changed.isEmpty || order != watch.order || hasOlder != watch.hasOlder else { return nil }
+        return Link.Agent.Timeline(order: order, items: changed, hasOlder: hasOlder)
+    }
+
+    /// The transcript of the tab's agent session, when Pigeon may read it.
+    static func transcript(of id: String) -> URL? {
+        guard let (_, tab) = MobileTabFeed.owner(of: id) else { return nil }
+        return AgentSessions.shared.sessions[tab.surfaceView.agentSurfaceID]?.transcript
     }
 
     static func session(tab id: String) -> (Link.Agent.Status, [Link.Agent.Exchange]) {

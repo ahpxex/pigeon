@@ -38,7 +38,8 @@ import PigeonReplica
 //   tabs | errors | quit
 //   watch|unwatch <tab>          follow a tab's agent session
 //   agent <tab>                  the session as assembled from updates
-//                                (status, exchanges), and how many came
+//                                (status, exchanges, timeline), and how
+//                                many came
 //   act <json Link.Agent.Action> act on a session; the Mac's answer
 //                                ({"ok": true, "refusal": …|null})
 //
@@ -314,6 +315,8 @@ for await line in lines {
                 result["status"] = status
                 result["exchanges"] = exchanges
                 result["workingFor"] = view.workingFor() ?? NSNull()
+                result["timeline"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(view.timeline))
+                result["timelineHasOlder"] = view.timelineHasOlder
             }
             emit(result)
 
