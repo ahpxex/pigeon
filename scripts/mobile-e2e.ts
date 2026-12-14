@@ -627,6 +627,7 @@ async function transcriptTimeline(
     line({ type: "response_item", payload: { type: "function_call", name: "exec", arguments: "{}" } });
     item({ type: "CommandExecution", id: "c1", command: ["/bin/zsh", "-lc", "ls | wc -l"], status: "completed",
            aggregated_output: "2\n", exit_code: 0 });
+    const kept = Bun.file(rollout).size;
     // Until Codex's root points here, the rollout is outside it.
     await fire("idle", "codex", { hook_event_name: "Stop", session_id: thread, transcript_path: rollout });
     check("a rollout outside Codex's sessions folder isn't read", !(await sessions()).includes(rollout));
@@ -640,6 +641,22 @@ async function transcriptTimeline(
     check("what Codex appends follows", await until(async () =>
       JSON.stringify(kinds((state = await view()).timeline))
         === JSON.stringify(["prompt:count the files", "tool:Shell:done", "text:Two."])),
+      JSON.stringify(state?.timeline));
+
+    // Rewound: the same session goes on in a new rollout (another day's
+    // folder, here) that keeps the first part of the old one.
+    const nextDay = join(codexRoot, "2026", "12", "15");
+    mkdirSync(nextDay, { recursive: true });
+    const fork = join(nextDay, `rollout-2026-12-15T09-00-00-${thread}_${crypto.randomUUID()}.jsonl`);
+    appendFileSync(fork, JSON.stringify({ type: "session_meta", payload: { id: thread,
+      history_base: { thread_id: thread, end_byte_offset: kept } } }) + "\n");
+    appendFileSync(fork, JSON.stringify({ type: "event_msg", payload: { type: "item_completed", turn_id: "t2",
+      item: { type: "UserMessage", id: "u2", content: [{ type: "text", text: "count them again" }] } } }) + "\n");
+    await fire("idle", "codex", { hook_event_name: "Stop", session_id: thread, transcript_path: fork });
+    check("a rewind's rollout is taken for the same session", (await sessions()).includes(fork));
+    check("…shown after the part it keeps, without what was rewound", await until(async () =>
+      JSON.stringify(kinds((state = await view()).timeline))
+        === JSON.stringify(["prompt:count the files", "tool:Shell:done", "prompt:count them again"])),
       JSON.stringify(state?.timeline));
   } finally {
     await driver("POST", "/mobile/transcripts", { agent: "codex", root: null });

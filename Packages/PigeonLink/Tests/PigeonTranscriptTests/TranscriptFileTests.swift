@@ -186,6 +186,126 @@ final class TranscriptFileTests: XCTestCase {
         XCTAssertEqual(wholeReports.latest?.hasOlder, false)
     }
 
+    // MARK: Codex rewinds
+
+    private let codexSession = "019b2000-0000-7000-8000-000000000001"
+
+    /// A rollout in `day` (under `root`) holding prompts `texts`; with
+    /// `base`, it goes on from that thread's first `end` bytes.
+    @discardableResult
+    private func rollout(_ root: URL, day: String, thread: String?, texts: [String],
+                         base: (thread: String, end: Int)? = nil) throws -> (url: URL, ends: [Int]) {
+        let folder = root.appendingPathComponent(day)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = "rollout-\(day.replacingOccurrences(of: "/", with: "-"))T10-00-00-\(codexSession)"
+            + (thread.map { "_\($0)" } ?? "") + ".jsonl"
+        var meta: [String: Any] = ["id": codexSession, "session_id": codexSession, "history_mode": "paginated",
+                                   "base_instructions": ["text": String(repeating: "i", count: 3000)]]
+        if let base { meta["history_base"] = ["thread_id": base.thread, "end_byte_offset": base.end] }
+        var lines = [String(decoding: try JSONSerialization.data(withJSONObject: ["type": "session_meta", "payload": meta]), as: UTF8.self)]
+        var ends: [Int] = []
+        var f = CodexFixture()
+        f.prefix = (thread ?? "root") + day
+        for text in texts { f.prompt(text) }
+        // Where each prompt's lines end.
+        var size = lines[0].utf8.count + 1
+        for line in f.lines {
+            lines.append(line)
+            size += line.utf8.count + 1
+            if line.contains("UserMessage") { ends.append(size) }
+        }
+        let url = folder.appendingPathComponent(name)
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: false, encoding: .utf8)
+        return (url, ends)
+    }
+
+    private func followCodex(_ url: URL, root: URL, initialBytes: off_t = 8 << 20) throws -> (TranscriptFile, Reports) {
+        let source = try XCTUnwrap(TranscriptLocation.validated(path: url.path, sessionID: codexSession,
+                                                                format: .codex, root: root))
+        let reports = Reports()
+        let file = TranscriptFile(url: source.url, initialBytes: initialBytes, reader: source.format.makeReader,
+                                  base: source.base(after:of:), onChange: { reports.add($0) })
+        file.start()
+        return (file, reports)
+    }
+
+    /// Rewound twice: the second rewind keeps part of the first's rollout,
+    /// which keeps part of the session's first rollout — in another
+    /// day's folder. The timeline is the kept parts, then the head.
+    func testCodexRewindChainIsReadAsOneConversation() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let first = try rollout(root, day: "2026/12/12", thread: nil, texts: ["a1", "a2", "a3"])
+        let t1 = "019b2000-0000-7000-8000-0000000000a1", t2 = "019b2000-0000-7000-8000-0000000000a2"
+        // Rewound to a3: keeps a1, a2.
+        let second = try rollout(root, day: "2026/12/14", thread: t1, texts: ["b1", "b2"],
+                                 base: (codexSession, first.ends[1]))
+        // Rewound to b2: keeps b1 (and what b1's rollout kept).
+        let head = try rollout(root, day: "2026/12/14", thread: t2, texts: ["c1"], base: (t1, second.ends[0]))
+        let (file, reports) = try followCodex(head.url, root: root)
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        XCTAssertEqual(reports.latest?.kinds, ["prompt:a1", "prompt:a2", "prompt:b1", "prompt:c1"])
+        XCTAssertEqual(reports.latest?.hasOlder, false)
+        // Appends to the head follow as usual.
+        var more = CodexFixture()
+        more.prefix = "more"
+        more.prompt("c2")
+        try append(more.lines.joined(separator: "\n") + "\n", to: head.url)
+        wait(reports) { $0.kinds.last == "prompt:c2" }
+    }
+
+    /// History that can't be read — gone, outside the root, a link, or
+    /// shorter than what's said to be kept — is never passed off as the
+    /// whole conversation.
+    func testCodexUnreadableHistoryShowsThereIsMore() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let thread = "019b2000-0000-7000-8000-0000000000b1"
+        func check(_ base: (thread: String, end: Int), file: StaticString = #filePath, line: UInt = #line) throws {
+            let head = try rollout(root, day: "2026/12/14", thread: thread, texts: ["new"], base: base)
+            let (follower, reports) = try followCodex(head.url, root: root)
+            defer { follower.cancel() }
+            wait(reports, file: file, line: line) { !$0.items.isEmpty }
+            XCTAssertEqual(reports.latest?.kinds, ["prompt:new"], file: file, line: line)
+            XCTAssertEqual(reports.latest?.hasOlder, true, file: file, line: line)
+        }
+        // No such rollout.
+        try check((codexSession, 100))
+        // The session's first rollout, but outside the root.
+        let outside = try rollout(directory.appendingPathComponent("elsewhere"), day: "2026/12/12", thread: nil, texts: ["x"])
+        try check((codexSession, outside.ends[0]))
+        // Linked in from outside.
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("2026/12/13"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("2026/12/13/rollout-2026-12-13T10-00-00-\(codexSession).jsonl"),
+            withDestinationURL: outside.url)
+        try check((codexSession, outside.ends[0]))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("2026/12/13"))
+        // Shorter than the part said to be kept.
+        let short = try rollout(root, day: "2026/12/12", thread: nil, texts: ["s"])
+        try check((codexSession, short.ends[0] + 10_000))
+    }
+
+    /// A head that fits with history too long to: the history is read
+    /// from part-way, back as far as the window wants and the limit
+    /// allows, and says there's more.
+    func testCodexLongHistoryIsReadFromNearItsEnd() throws {
+        let root = directory.appendingPathComponent("sessions")
+        let first = try rollout(root, day: "2026/12/12", thread: nil, texts: (0..<300).map { "old\($0)" })
+        let head = try rollout(root, day: "2026/12/14", thread: "019b2000-0000-7000-8000-0000000000c1",
+                               texts: ["new"], base: (codexSession, first.ends[299]))
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: head.url.path)[.size] as? Int)
+        let (file, reports) = try followCodex(head.url, root: root, initialBytes: off_t(size + 4_000))
+        defer { file.cancel() }
+        wait(reports) { !$0.items.isEmpty }
+        let window = try XCTUnwrap(reports.latest)
+        XCTAssertTrue(window.hasOlder)
+        XCTAssertEqual(window.kinds.last, "prompt:new")
+        XCTAssertEqual(window.kinds.dropLast().last, "prompt:old299")
+        XCTAssertGreaterThan(window.items.count, 20, "read further back than the first span")
+        XCTAssertLessThan(window.items.count, 200)
+        XCTAssertTrue(window.kinds.allSatisfy { $0.hasPrefix("prompt:old") || $0 == "prompt:new" })
+    }
+
     func testSymbolicLinkIsNotFollowed() throws {
         let real = directory.appendingPathComponent("real.jsonl")
         var f = Fixture()
@@ -253,6 +373,23 @@ final class TranscriptFileTests: XCTestCase {
                                                   sessionID: session, format: .codex, root: root))
         XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent("rollout-\(session).jsonl").path,
                                                   sessionID: session, format: .codex, root: root))
+        // A rewind's rollout: the session, then the new thread.
+        let fork = "rollout-2026-12-14T15-20-00-\(session)_019b1f2f-1111-7000-8000-000000000001.jsonl"
+        XCTAssertNotNil(TranscriptLocation.validated(path: day.appendingPathComponent(fork).path, sessionID: session,
+                                                     format: .codex, root: root))
+        XCTAssertEqual(TranscriptFormat.codexThread(fork, session: session), "019b1f2f-1111-7000-8000-000000000001")
+        XCTAssertEqual(TranscriptFormat.codexThread(name, session: session), session)
+        // Not when the session sits in the thread's place, the time is
+        // malformed, or the thread is empty or odd.
+        for bad in ["rollout-2026-12-14T15-20-00-other_\(session).jsonl",
+                    "rollout-2026-12-14-15-20-00-\(session).jsonl",
+                    "rollout-2026-12-14T15-20-0-\(session).jsonl",
+                    "rollout-2026-12-14T15-20-00-\(session)_.jsonl",
+                    "rollout-2026-12-14T15-20-00-\(session)_a.b.jsonl",
+                    "rollout-2026-12-14T15-20-00-\(session)x.jsonl"] {
+            XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent(bad).path, sessionID: session,
+                                                      format: .codex, root: root), bad)
+        }
         // A Codex name under the Claude Code format is refused too.
         XCTAssertNil(TranscriptLocation.validated(path: day.appendingPathComponent(name).path, sessionID: session,
                                                   format: .claudeCode, root: root))

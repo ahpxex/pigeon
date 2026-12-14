@@ -30,7 +30,7 @@ final class MobileTranscripts {
     func window(for source: TranscriptSource) -> TranscriptWindow? {
         if let entry = followed[source] { return entry.window }
         let token = UUID()
-        let file = TranscriptFile(url: source.url, reader: source.format.makeReader) { [weak self] window in
+        let file = TranscriptFile(source: source) { [weak self] window in
             // The main queue keeps the reports in order.
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.update(source, token: token, window) } }
         }

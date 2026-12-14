@@ -12,6 +12,14 @@ import Foundation
 /// file that shrinks or is replaced is read again from scratch. A file
 /// that doesn't exist yet is waited for by watching its directory.
 ///
+/// A file can go on from part of another (TranscriptBase: a Codex
+/// rollout after a rewind). When the whole file fits in what's read, the
+/// rest of the span is read from the kept part of the files before it,
+/// oldest first, into the same reader; those parts don't change, so they
+/// are read when the file is opened and only this file is watched. When
+/// the history before it can't be read, the reader is told it starts
+/// part-way (TranscriptReader.startsMidFile).
+///
 /// Everything runs on the file's own queue; `onChange` is called there.
 public final class TranscriptFile: @unchecked Sendable {
     /// A line longer than this is skipped rather than buffered.
@@ -22,6 +30,7 @@ public final class TranscriptFile: @unchecked Sendable {
     private let budget: Int
     private let initialBytes: off_t
     private let makeReader: () -> TranscriptReader
+    private let base: (Data, URL) -> TranscriptBase
     private let onChange: (TranscriptWindow) -> Void
     private let queue: DispatchQueue
 
@@ -40,11 +49,16 @@ public final class TranscriptFile: @unchecked Sendable {
 
     public init(url: URL, limit: Int = 200, budget: Int = 512 << 10, initialBytes: off_t = 8 << 20,
                 reader: @escaping () -> TranscriptReader,
+                base: @escaping (_ firstLine: Data, _ file: URL) -> TranscriptBase = { _, _ in .none },
                 onChange: @escaping (TranscriptWindow) -> Void) {
         self.url = url; self.limit = limit; self.budget = budget; self.initialBytes = initialBytes
-        self.makeReader = reader; self.onChange = onChange
+        self.makeReader = reader; self.base = base; self.onChange = onChange
         self.reader = reader()
         queue = DispatchQueue(label: "dev.ahpx.pigeon.transcript")
+    }
+
+    public convenience init(source: TranscriptSource, onChange: @escaping (TranscriptWindow) -> Void) {
+        self.init(url: source.url, reader: source.format.makeReader, base: source.base(after:of:), onChange: onChange)
     }
 
     public func start() {
@@ -87,23 +101,127 @@ public final class TranscriptFile: @unchecked Sendable {
         fd = descriptor
         watch(descriptor, events: [.write, .extend, .attrib, .delete, .rename, .revoke])
         var span = initialBytes
+        var history: History?
+        defer { history?.close() }
         while true {
             reader = makeReader()
-            offset = max(0, info.st_size - span)
-            skippingLine = offset > 0
-            if offset > 0 { reader.startsMidFile() }
             readTail = Data()
             pending = Data()
+            let moreBefore: Bool
+            if info.st_size > span {
+                offset = info.st_size - span
+                skippingLine = true
+                reader.startsMidFile()
+                moreBefore = true
+            } else {
+                offset = 0
+                skippingLine = false
+                if history == nil { history = History(head: descriptor, url: url, base: base) }
+                moreBefore = readHistory(history!, span: span - info.st_size)
+            }
             guard readToEnd() else { return open() }
             // Read further back only while there is more before, within
             // the limit, and the window wants it.
-            guard offset > 0, span < initialBytes * 8,
+            guard moreBefore, span < initialBytes * 8,
                   reader.window(limit: limit, budget: budget).cutShort
             else { break }
             span *= 2
             guard fstat(descriptor, &info) == 0 else { break }
         }
         publish()
+    }
+
+    // MARK: History before the file
+
+    /// The kept parts of the files this one goes on from, nearest first.
+    private struct History {
+        static let depthLimit = 16
+        var parts: [(fd: Int32, end: off_t)] = []
+        /// There's history before `parts` that can't be read.
+        var unreadable = false
+
+        init(head: Int32, url: URL, base: (Data, URL) -> TranscriptBase) {
+            var current = (fd: head, url: url)
+            var seen: Set<String> = [url.path]
+            for _ in 0..<Self.depthLimit {
+                guard let line = TranscriptFile.firstLine(of: current.fd) else { return }
+                switch base(line, current.url) {
+                case .none:
+                    return
+                case .unreadable:
+                    unreadable = true
+                    return
+                case .file(let next, let end):
+                    let fd = Darwin.open(next.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+                    var info = stat()
+                    guard seen.insert(next.path).inserted, fd >= 0, fstat(fd, &info) == 0,
+                          info.st_mode & S_IFMT == S_IFREG, info.st_size >= end
+                    else {
+                        if fd >= 0 { Darwin.close(fd) }
+                        unreadable = true
+                        return
+                    }
+                    parts.append((fd, end))
+                    current = (fd, next)
+                }
+            }
+            unreadable = true
+        }
+
+        func close() { for part in parts { Darwin.close(part.fd) } }
+    }
+
+    /// Reads the last `span` bytes of the history into the reader, oldest
+    /// first; true when there's more of it before that.
+    private func readHistory(_ history: History, span: off_t) -> Bool {
+        var remaining = span
+        var ranges: [(fd: Int32, from: off_t, to: off_t)] = []
+        var cut = false
+        for part in history.parts {
+            guard remaining > 0 else { cut = true; break }
+            let take = min(part.end, remaining)
+            ranges.append((part.fd, part.end - take, part.end))
+            remaining -= take
+            if take < part.end { cut = true; break }
+        }
+        if cut || history.unreadable { reader.startsMidFile() }
+        for range in ranges.reversed() { read(range.fd, from: range.from, to: range.to) }
+        return cut
+    }
+
+    /// Feeds bytes `from..<to` of `fd` to the reader, a whole line at a
+    /// time (a line cut at either end is dropped).
+    private func read(_ fd: Int32, from: off_t, to: off_t) {
+        pending = Data()
+        skippingLine = from > 0
+        var position = from
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while position < to {
+            let wanted = Int(min(off_t(buffer.count), to - position))
+            let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, wanted, position) }
+            guard count > 0 else { break }
+            position += off_t(count)
+            consume(buffer[0..<count])
+        }
+        pending = Data()
+        skippingLine = false
+    }
+
+    /// The file's first line, if it has one within a megabyte.
+    static func firstLine(of fd: Int32) -> Data? {
+        var buffer = [UInt8](repeating: 0, count: 64 << 10)
+        var line = Data()
+        var position: off_t = 0
+        while line.count < 1 << 20 {
+            let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, position) }
+            guard count > 0 else { return nil }
+            if let newline = buffer[0..<count].firstIndex(of: UInt8(ascii: "\n")) {
+                return line + buffer[0..<newline]
+            }
+            line.append(contentsOf: buffer[0..<count])
+            position += off_t(count)
+        }
+        return nil
     }
 
     private func readAppended() {

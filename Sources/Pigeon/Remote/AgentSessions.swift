@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import os
 import PigeonTranscript
 
 /// What each coding-agent session (pi / Claude Code / Codex running in a
@@ -37,10 +38,9 @@ final class AgentSessions {
         var attention: String?
         var exchanges: [Exchange] = []
         /// The conversation's transcript, once a report named one Pigeon
-        /// may read (see `adoptTranscript`), and the host session it
-        /// belongs to.
+        /// may read (see `adoptTranscript`), and what it was taken from.
         var transcript: TranscriptSource?
-        var transcriptSession: String?
+        var transcriptClaim: TranscriptClaim?
         private var lastExchangeID = 0
 
         init(source: String) { self.source = source }
@@ -159,7 +159,7 @@ final class AgentSessions {
         var session = sessions[surfaceID] ?? Session(source: report.source ?? "agent")
         let isNew = sessions[surfaceID] == nil || !session.active
         if let source = report.source { session.source = source }
-        adoptTranscript(from: report, into: &session)
+        adoptTranscript(from: report, into: &session, surfaceID: surfaceID)
         if !report.ended {
             // Hooks normally fire while the agent owns the terminal, but
             // an agent run in the background (`claude -p … &`) reports
@@ -247,25 +247,48 @@ final class AgentSessions {
         sessions[surfaceID] = session
     }
 
+    /// The report a session's transcript was taken from: the host's
+    /// session, its format, and the path as reported.
+    struct TranscriptClaim: Equatable {
+        var sessionID: String
+        var format: TranscriptFormat
+        var path: String?
+    }
+
+    private static let transcriptLog = Logger(subsystem: "dev.ahpx.pigeon", category: "transcript")
+
     /// Reports reach here only from the tab's own agent (TabActivityMonitor
     /// ignores the rest), and the path they name is only taken where that
     /// agent (Claude Code, Codex) keeps transcripts, named after the
-    /// reporting session (TranscriptLocation). A new conversation (another session id, or
-    /// another agent) drops the previous transcript, even when its own
-    /// can't be read; a path that can't be read yet (the directory is
-    /// made with the first message) is tried again on the next report.
-    private func adoptTranscript(from report: HookReport, into session: inout Session) {
+    /// reporting session (TranscriptLocation).
+    ///
+    /// A new conversation (another session id, or another agent) drops
+    /// the previous transcript, even when its own can't be read. Within a
+    /// conversation the transcript follows the path reported: Codex keeps
+    /// the session id when the user rewinds, but goes on in a new file. A
+    /// path that can't be read yet (Claude Code makes the directory with
+    /// the first message) is tried again on the next report; a report
+    /// without a path changes nothing.
+    private func adoptTranscript(from report: HookReport, into session: inout Session, surfaceID: String) {
         guard let format = report.source.flatMap(TranscriptFormat.init(rawValue:)), let root = Self.transcriptRoots[format] else {
-            if report.source != nil { session.transcript = nil; session.transcriptSession = nil }
+            if report.source != nil { session.transcript = nil; session.transcriptClaim = nil }
             return
         }
-        guard let sessionID = report.sessionID,
-              sessionID != session.transcriptSession || session.transcript == nil || session.transcript?.format != format
-        else { return }
-        session.transcriptSession = sessionID
-        session.transcript = report.transcriptPath.flatMap {
+        guard let sessionID = report.sessionID else { return }
+        let claim = TranscriptClaim(sessionID: sessionID, format: format, path: report.transcriptPath)
+        if let last = session.transcriptClaim, last.sessionID == sessionID, last.format == format {
+            guard let path = claim.path, path != last.path || session.transcript == nil else { return }
+        }
+        session.transcriptClaim = claim
+        session.transcript = claim.path.flatMap {
             TranscriptLocation.validated(path: $0, sessionID: sessionID, format: format, root: root)
         }
+        let reading = session.transcript != nil, path = claim.path ?? "(no path)"
+        Self.transcriptLog.info("""
+            \(format.rawValue, privacy: .public) session \(sessionID, privacy: .public) surface \(surfaceID, privacy: .public): \
+            \(reading ? "reading" : "not reading", privacy: .public) \
+            \(path, privacy: .public)
+            """)
     }
 
     func markLaunched(surfaceID: String) {

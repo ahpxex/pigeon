@@ -27,20 +27,47 @@ public enum TranscriptFormat: String, CaseIterable, Sendable {
     /// Whether `name` is this format's file for `sessionID`.
     func names(_ name: String, session sessionID: String) -> Bool {
         switch self {
-        case .claudeCode:
-            return name == sessionID + ".jsonl"
-        case .codex:
-            let suffix = "-" + sessionID + ".jsonl"
-            return name.hasPrefix("rollout-") && name.hasSuffix(suffix)
-                && name.count > "rollout-".count + suffix.count
+        case .claudeCode: name == sessionID + ".jsonl"
+        case .codex: Self.codexThread(name, session: sessionID) != nil
         }
+    }
+
+    /// The thread a Codex rollout of `sessionID` holds, from its name:
+    /// `rollout-<YYYY-MM-DDTHH-MM-SS>-<session>.jsonl` is the session's
+    /// first (its thread is the session), and each rewind goes on in
+    /// `rollout-<time>-<session>_<thread>.jsonl`. nil for any other name.
+    static func codexThread(_ name: String, session sessionID: String) -> String? {
+        let prefix = "rollout-", stamp = 19, suffix = ".jsonl"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
+        let middle = name.dropFirst(prefix.count).dropLast(suffix.count)
+        let time = middle.prefix(stamp)
+        let digits = time.enumerated().allSatisfy { index, character in
+            [4, 7, 13, 16].contains(index) ? character == "-" : index == 10 ? character == "T" : character.isASCII && character.isNumber
+        }
+        let rest = middle.dropFirst(stamp)
+        guard time.count == stamp, digits, rest.hasPrefix("-" + sessionID) else { return nil }
+        let tail = rest.dropFirst(sessionID.count + 1)
+        if tail.isEmpty { return sessionID }
+        let thread = tail.dropFirst()
+        guard tail.first == "_", !thread.isEmpty, thread.count <= 128,
+              thread.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") })
+        else { return nil }
+        return String(thread)
     }
 }
 
-/// A transcript Pigeon may read: the file and how to read it.
+/// A transcript Pigeon may read: the file, how to read it, the session
+/// it's of, and the root it was found under (resolved) — files it goes on
+/// from must be there too (TranscriptBase).
 public struct TranscriptSource: Hashable, Sendable {
     public let url: URL
     public let format: TranscriptFormat
+    public let sessionID: String
+    public let root: URL
+
+    public init(url: URL, format: TranscriptFormat, sessionID: String, root: URL) {
+        self.url = url; self.format = format; self.sessionID = sessionID; self.root = root
+    }
 }
 
 /// Which transcript file Pigeon may read for a session.
@@ -72,7 +99,8 @@ public enum TranscriptLocation {
         let file = directory + "/" + name
         var info = stat()
         if lstat(file, &info) == 0, info.st_mode & S_IFMT != S_IFREG { return nil }
-        return TranscriptSource(url: URL(fileURLWithPath: file), format: format)
+        return TranscriptSource(url: URL(fileURLWithPath: file), format: format, sessionID: sessionID,
+                                root: URL(fileURLWithPath: base))
     }
 
     private static func resolved(_ path: String) -> String? {

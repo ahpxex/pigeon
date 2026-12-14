@@ -11,8 +11,11 @@ import PigeonText
 /// output, file changes with diffs, MCP calls, web searches). The phone
 /// gets the second layer, in file order — measured on Codex 0.177, where
 /// items are only written once complete (so a running command shows up
-/// when it finishes), and the log is linear: no parents, no branches.
-/// Interrupted turns (`turn_aborted`) and compactions are notices.
+/// when it finishes). One rollout is linear: no parent links. A rewind
+/// goes on in a new rollout that keeps part of the one before
+/// (CodexHistory); TranscriptFile reads that part first, so the reader
+/// still sees one conversation in order. Interrupted turns
+/// (`turn_aborted`) and compactions are notices.
 public final class CodexTranscript: TranscriptReader {
     private var items: [Link.Agent.Item] = []
     private var index: [String: Int] = [:]

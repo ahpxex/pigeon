@@ -10,6 +10,9 @@ struct CodexFixture {
     var lines: [String] = []
     private var counter = 0
     private(set) var turn = "turn0"
+    /// Codex's ids are unique across rollouts; fixtures for several
+    /// files set this apart.
+    var prefix = ""
 
     private mutating func write(_ entry: [String: Any]) {
         var entry = entry
@@ -29,7 +32,7 @@ struct CodexFixture {
     @discardableResult
     mutating func item(_ fields: [String: Any], id: String? = nil) -> String {
         counter += 1
-        let id = id ?? "item\(counter)"
+        let id = id ?? "\(prefix)item\(counter)"
         var item = fields
         item["id"] = id
         // The raw layer comes first, as in a real rollout.
@@ -42,7 +45,7 @@ struct CodexFixture {
 
     mutating func startTurn() {
         counter += 1
-        turn = "turn\(counter)"
+        turn = "\(prefix)turn\(counter)"
         event(["type": "task_started", "turn_id": turn, "turn_attribution": ["turn_trigger": "user"]])
     }
 
