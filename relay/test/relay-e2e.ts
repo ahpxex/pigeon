@@ -5,13 +5,8 @@
 //   bun test/relay-e2e.ts            (from relay/)
 
 import { createHash, createHmac, diffieHellman, generateKeyPairSync, createPublicKey, type KeyObject } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { startLocalRelay } from "./local-relay.ts";
 
-const here = new URL("..", import.meta.url).pathname;
-const port = 18_000 + Math.floor(Math.random() * 2000);
-const base = `127.0.0.1:${port}`;
 let failures = 0;
 
 function check(ok: boolean, what: string) {
@@ -19,31 +14,8 @@ function check(ok: boolean, what: string) {
   if (!ok) failures++;
 }
 
-// MARK: The relay under wrangler dev
-
-const state = mkdtempSync(join(tmpdir(), "pigeon-relay-"));
-const relay = Bun.spawn(
-  [join(here, "node_modules/.bin/wrangler"), "dev", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", state, "--show-interactive-dev-session=false"],
-  { cwd: here, stdout: "pipe", stderr: "pipe", env: { ...process.env, WRANGLER_SEND_METRICS: "false", NO_COLOR: "1" } },
-);
-let relayLog = "";
-async function drain(stream: ReadableStream<Uint8Array>) {
-  for await (const chunk of stream) relayLog += new TextDecoder().decode(chunk);
-}
-drain(relay.stdout);
-drain(relay.stderr);
-
-async function waitForRelay() {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://${base}/`);
-      if (response.ok) return;
-    } catch {}
-    await Bun.sleep(200);
-  }
-  throw new Error(`the relay didn't start:\n${relayLog}`);
-}
+const relay = await startLocalRelay();
+const base = relay.base;
 
 // MARK: Clients
 
@@ -254,7 +226,6 @@ const same = (a: Message | undefined, b: Uint8Array) =>
 // MARK: Cases
 
 try {
-  await waitForRelay();
 
   {
     const root = await fetch(`http://${base}/`);
@@ -435,11 +406,9 @@ try {
   }
 } catch (error) {
   failures++;
-  console.log(`FAIL ${error}\n${relayLog}`);
+  console.log(`FAIL ${error}\n${relay.log()}`);
 } finally {
-  relay.kill();
-  await relay.exited;
-  rmSync(state, { recursive: true, force: true });
+  await relay.stop();
 }
 
 console.log(failures === 0 ? "\nall relay checks passed" : `\n${failures} relay check(s) failed`);

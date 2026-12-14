@@ -181,6 +181,9 @@ if (typeof initial !== "object") {
   process.exit(1);
 }
 const knownDevices = new Set((initial.devices ?? []).map((d: any) => d.id));
+// No relay for this run (set before the link goes on, so the dev instance
+// never reaches the real one): the app finds the Mac on this network.
+await driver("POST", "/mobile/relay", { url: null });
 await driver("POST", "/mobile/enable", { enabled: true });
 const { id: tab } = await driver("POST", "/tabs/new");
 await sleep(1000);
@@ -717,6 +720,7 @@ try {
   await driver("POST", "/tabs/close", { id: tab });
   if (agentTab) await driver("POST", "/tabs/close", { id: agentTab });
   if (!initial.enabled) await driver("POST", "/mobile/enable", { enabled: false });
+  await driver("POST", "/mobile/relay", { reset: true });
   await $`xcrun simctl terminate ${device} ${BUNDLE}`.nothrow().quiet();
 }
 

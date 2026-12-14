@@ -23,16 +23,24 @@
 //   paired, then allowed, denied, answered (questions, by position) and
 //   sent back (plans) from the phone; turning the link off hands pending
 //   requests back; a reconnecting phone gets the session again;
+// - the relay (relay/, run locally under wrangler dev): the Mac takes its
+//   seat while a phone is paired, codes and Welcomes name it, a phone
+//   pairs, mirrors, types and resumes through it alone, a stranger gets
+//   no answer through it either, the Mac takes its seat again after the
+//   relay restarts, and turning the link off leaves it;
 // - unpairing cuts the live connection and refuses the next.
 //
 // Needs the dev instance (scripts/pigeonctl launch) and
 // vendor/ghostty-vt-out (scripts/build-ghostty-vt.sh). Turns the iPhone
 // link on for the run and restores the setting; opens and closes its own
-// tabs; unpairs the stand-in phone.
+// tabs; unpairs the stand-in phone. The dev instance is pointed at the
+// local relay before the link goes on (driver /mobile/relay, in memory),
+// so it never reaches the real one.
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildKitProduct } from "./pigeonkit-build";
+import { startLocalRelay } from "../relay/test/local-relay.ts";
 
 const PORT = 8790;
 const DRIVER = `http://127.0.0.1:${PORT}`;
@@ -119,7 +127,9 @@ async function verify(phone: Phone, stream: number, name: string, extra?: (r: an
   return result;
 }
 
+const relay = await startLocalRelay();
 const initial = await driver("GET", "/mobile/state");
+await driver("POST", "/mobile/relay", { url: relay.url });
 await driver("POST", "/mobile/enable", { enabled: true });
 check("the service listens", await until(async () => (await driver("GET", "/mobile/state")).port != null),
   JSON.stringify(await driver("GET", "/mobile/state")));
@@ -151,6 +161,7 @@ try {
 
   result = await phone.ask(`pair ${url} ${local}`);
   check("pairing with the code succeeds", result.ok === true, JSON.stringify(result));
+  check("the Mac's welcome names its relay", result.relay === relay.url, JSON.stringify(result));
   phoneID = result.phone;
   const state = await driver("GET", "/mobile/state");
   check("the phone is listed and connected",
@@ -196,6 +207,9 @@ try {
     check("an impostor advertising the Mac's id doesn't hide the Mac", services.length >= 2, JSON.stringify(result));
     result = await phone.ask(`findconnect ${url}`);
     check("the phone still reaches the real Mac", result.ok === true, JSON.stringify(result));
+    result = await phone.ask(`findconnect ${url}`);
+    check("with the relay known too, a phone on the Mac's network connects directly",
+      result.ok === true && result.route === "direct", JSON.stringify(result));
   } finally {
     impostor.kill();
     silent.stop(true);
@@ -326,6 +340,9 @@ try {
   // MARK: Agent sessions
   await agentSessions(phone, local);
 
+  // MARK: The relay
+  await relayPath(tab);
+
   // MARK: Unpairing
   await driver("POST", "/mobile/unpair", { id: phoneID });
   check("unpairing drops the live connection", await until(async () =>
@@ -339,6 +356,72 @@ try {
   await driver("POST", "/mobile/pair/end");
   await driver("POST", "/tabs/close", { id: tab });
   if (!initial.enabled) await driver("POST", "/mobile/enable", { enabled: false });
+  await driver("POST", "/mobile/relay", { reset: true });
+  await relay.stop();
+}
+
+/// A phone away from the Mac's network: everything through the relay.
+async function relayPath(tab: string) {
+  const relayState = async () => (await driver("GET", "/mobile/state")).relay;
+  check("the Mac takes its seat at the relay while a phone is paired",
+    await until(async () => (await relayState()).state === "seated", 10000), JSON.stringify(await relayState()));
+  const { url } = await driver("POST", "/mobile/pair");
+  check("the pairing code names the relay", new URL(url).searchParams.get("relay") === relay.url, url);
+
+  const away = new Phone();
+  let awayID = "";
+  try {
+    let result = await away.ask(`relaypair ${url}`);
+    check("a phone pairs through the relay alone", result.ok === true && result.route === "relay", JSON.stringify(result));
+    awayID = result.phone ?? "";
+    check("…and is listed as connected", await until(async () =>
+      (await driver("GET", "/mobile/state")).devices.some((d: any) => d.id === awayID && d.connected)));
+
+    await away.ask(`attach 1 ${tab}`);
+    await run("echo relayed-$((6*7))", tab);
+    await sleep(500);
+    await verify(away, 1, "a tab mirrors through the relay");
+    await away.type(tab, "echo typed-$((40+2))-away");
+    await away.key(tab, "enter");
+    check("typing from the phone through the relay reaches the Mac",
+      await until(async () => /typed-42-away/.test(await screen(tab))));
+
+    result = await away.ask("relaystranger");
+    check("an unknown key gets no answer through the relay either",
+      result.ok === false && /not authorized/.test(result.error), JSON.stringify(result));
+
+    await away.ask("drop");
+    await sleep(300);
+    await run("echo away-while-dropped-$((5*5))", tab);
+    await sleep(500);
+    result = await away.ask("relayconnect resume");
+    check("a dropped relay connection resumes its stream",
+      result.ok === true && result.route === "relay" && result.resumed?.includes(1), JSON.stringify(result));
+    await verify(away, 1, "…including output from while it was away");
+
+    await relay.restart();
+    check("after the relay restarts, the Mac takes its seat again",
+      await until(async () => (await relayState()).state === "seated", 20000), JSON.stringify(await relayState()));
+    result = await away.ask("relayconnect resume");
+    check("…and the phone reaches it again", result.ok === true && result.route === "relay", JSON.stringify(result));
+    await run("echo after-relay-restart", tab);
+    await sleep(500);
+    await verify(away, 1, "the stream carries on after the relay restarted");
+
+    await driver("POST", "/mobile/enable", { enabled: false });
+    check("turning the link off leaves the relay", await until(async () => (await relayState()).state === null),
+      JSON.stringify(await relayState()));
+    result = await away.ask("relayconnect");
+    check("…so a phone finds no Mac there", result.ok === false && /isn't connected to the relay/.test(result.error),
+      JSON.stringify(result));
+    await driver("POST", "/mobile/enable", { enabled: true });
+    check("turning it back on takes the seat again",
+      await until(async () => (await relayState()).state === "seated", 10000), JSON.stringify(await relayState()));
+  } finally {
+    away.quit();
+    if (awayID) await driver("POST", "/mobile/unpair", { id: awayID });
+    await driver("POST", "/mobile/pair/end");
+  }
 }
 
 /// The phone's native view of a coding agent's tab, against the stand-in
