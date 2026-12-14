@@ -6,10 +6,10 @@ import PigeonLink
 /// session (MacSession.agentViews) plus what only the phone knows — the
 /// draft, messages on their way, and the last refusal.
 ///
-/// A message becomes part of the conversation only when the agent's hook
-/// reports it (a busy agent queues it until its turn ends), so until then
-/// it shows as "on its way". A refused message goes back into the draft,
-/// with the Mac's reason.
+/// A message becomes part of the conversation only when the agent reports
+/// it — its hook, or its transcript in the timeline (a busy agent queues
+/// it until its turn ends) — so until then it shows as "on its way". A
+/// refused message goes back into the draft, with the Mac's reason.
 @MainActor
 final class AgentChatModel: ObservableObject {
     struct Outgoing: Identifiable, Equatable {
@@ -18,6 +18,9 @@ final class AgentChatModel: ObservableObject {
         /// The newest exchange when it was sent: the message is the next
         /// prompt after it.
         let after: Int
+        /// The timeline's prompts when it was sent: the message is a prompt
+        /// that isn't one of them.
+        let earlierPrompts: Set<String>
         var delivered = false
     }
 
@@ -36,6 +39,8 @@ final class AgentChatModel: ObservableObject {
     /// Requests with a decision on its way (their buttons are disabled).
     @Published private(set) var deciding: Set<String> = []
     @Published private(set) var view = Link.Agent.View()
+    /// Timeline items (tools) shown opened up.
+    @Published private(set) var expanded: Set<String> = []
 
     private var watching = false
     private var subscription: AnyCancellable?
@@ -78,8 +83,19 @@ final class AgentChatModel: ObservableObject {
             if later.contains(where: { $0.prompt?.trimmingCharacters(in: .whitespacesAndNewlines) == typed }) {
                 return true
             }
+            if view.timeline.contains(where: { item in
+                guard case .prompt(let text) = item.content, !outgoing.earlierPrompts.contains(item.id) else { return false }
+                return text.trimmingCharacters(in: .whitespacesAndNewlines) == typed
+            }) {
+                return true
+            }
             return view.status.state == .idle && later.contains(where: \.finished)
         }
+    }
+
+    func toggleExpanded(_ id: String) {
+        if expanded.remove(id) == nil { expanded.insert(id) }
+        Automation.writeState()
     }
 
     // MARK: What the composer may do
@@ -108,7 +124,8 @@ final class AgentChatModel: ObservableObject {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, composeProblem == nil else { return }
-        let outgoing = Outgoing(text: text, after: view.exchanges.last?.id ?? -1)
+        let prompts = view.timeline.filter { if case .prompt = $0.content { true } else { false } }.map(\.id)
+        let outgoing = Outgoing(text: text, after: view.exchanges.last?.id ?? -1, earlierPrompts: Set(prompts))
         outbox.append(outgoing)
         draft = ""
         error = nil

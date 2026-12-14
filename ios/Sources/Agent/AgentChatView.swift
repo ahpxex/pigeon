@@ -5,11 +5,12 @@ import SwiftUI
 /// The protocol's agent types (SwiftUI has a `Link` of its own).
 typealias LinkAgent = PigeonLink.Link.Agent
 
-/// A coding agent's tab as a conversation: the prompts and the agent's
-/// final replies, what it is doing, the approvals, questions and plans it
-/// waits for, and a message box. What the agent prints along the way
-/// lives in the terminal view (`showTerminal`); the hooks report only
-/// prompts and final replies.
+/// A coding agent's tab as a conversation, what it is doing, the
+/// approvals, questions and plans it waits for, and a message box. The
+/// conversation is the agent's timeline when the Mac reads its transcript
+/// (Claude Code: prompts, text, tools with their output, …); otherwise the
+/// prompts and final replies the hooks report, with everything in between
+/// in the terminal view (`showTerminal`).
 struct AgentChatView: View {
     @ObservedObject var chat: AgentChatModel
     let showTerminal: () -> Void
@@ -21,17 +22,31 @@ struct AgentChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        if chat.view.exchanges.isEmpty && chat.outbox.isEmpty {
+                        if chat.view.exchanges.isEmpty && chat.view.timeline.isEmpty && chat.outbox.isEmpty {
                             Text(status.source == nil
                                  ? "No coding agent has reported from this tab yet."
                                  : "No messages yet. Messages sent from now on show up here.")
                                 .font(.callout).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity).padding(.top, 40)
                         }
-                        ForEach(chat.view.exchanges) { exchange in
-                            ExchangeView(exchange: exchange,
-                                         current: exchange.id == chat.view.exchanges.last?.id
-                                             && status.state != .idle && status.state != .ended)
+                        if chat.view.timeline.isEmpty {
+                            ForEach(chat.view.exchanges) { exchange in
+                                ExchangeView(exchange: exchange,
+                                             current: exchange.id == chat.view.exchanges.last?.id
+                                                 && status.state != .idle && status.state != .ended)
+                            }
+                        } else {
+                            if chat.view.timelineHasOlder {
+                                Text("Earlier in this session: see the terminal.")
+                                    .font(.caption).foregroundStyle(.tertiary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            ForEach(TimelineRow.rows(chat.view.timeline)) { row in
+                                TimelineRowView(row: row, live: status.state == .working
+                                                    || status.state == .awaitingApproval
+                                                    || status.state == .needsInput,
+                                                chat: chat)
+                            }
                         }
                         ForEach(chat.outbox) { outgoing in
                             PromptBubble(text: outgoing.text, note: outgoing.delivered
@@ -86,7 +101,7 @@ private struct ExchangeView: View {
     }
 }
 
-private struct PromptBubble: View {
+struct PromptBubble: View {
     let text: String
     let note: String?
 

@@ -52,6 +52,7 @@ import UIKit
 ///   view   {mode}                 a tab's view: "chat" or "terminal"
 ///   agent-send {text}             write a message in the chat and send it
 ///   agent-interrupt               the chat's stop button
+///   agent-expand {id}             tap a timeline row (a tool) open or shut
 ///   agent-decide {request, decision, reason?, picks?}
 ///                                 a request card's buttons: decision is
 ///                                 allow, deny or answer (picks: one
@@ -212,6 +213,8 @@ enum Automation {
             chat.send()
         case "agent-interrupt":
             chat?.interrupt()
+        case "agent-expand":
+            chat?.toggleExpanded(string("id"))
         case "agent-decide":
             guard let chat else { break }
             let decision: PigeonLink.Link.Agent.Decision
@@ -360,6 +363,22 @@ enum Automation {
                 "requests": view.status.requests.map { request -> [String: Any] in
                     ["id": request.id, "kind": request.kind.rawValue, "tool": request.tool, "input": request.input]
                 },
+                "timeline": TimelineRow.rows(view.timeline).map { row -> [String: Any] in
+                    switch row.kind {
+                    case .thoughts(let count): return ["id": row.id, "kind": "thoughts", "count": count]
+                    case .item(let item):
+                        switch item.content {
+                        case .prompt(let text): return ["id": row.id, "kind": "prompt", "text": text]
+                        case .text(let text): return ["id": row.id, "kind": "text", "text": text]
+                        case .notice(let text): return ["id": row.id, "kind": "notice", "text": text]
+                        case .tool(let tool):
+                            return ["id": row.id, "kind": "tool", "name": tool.name, "summary": tool.summary,
+                                    "status": tool.status.rawValue, "expanded": chat.expanded.contains(row.id)]
+                        case .thinking, .unknown: return ["id": row.id, "kind": "other"]
+                        }
+                    }
+                },
+                "timelineHasOlder": view.timelineHasOlder,
                 "outbox": chat.outbox.map { ["text": $0.text, "delivered": $0.delivered] },
                 "draft": chat.draft,
                 "error": chat.error as Any,

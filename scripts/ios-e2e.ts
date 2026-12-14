@@ -43,7 +43,7 @@
 // app so it starts unpaired, turns the iPhone link on for the run and
 // restores it, opens and closes its own tab, and unpairs on both sides.
 import { $ } from "bun";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -197,6 +197,8 @@ await $`xcrun simctl install ${device} ${APP}`.quiet();
 const app = new PhoneApp();
 let macID = "";
 let agentTab = "";
+let transcriptBase = "";
+let previousTranscriptRoot: string | undefined;
 try {
   await app.launch();
 
@@ -560,6 +562,54 @@ try {
     (await chatState())?.exchanges?.at(-1)?.reply?.startsWith("## Done") && chat.state === "idle"), JSON.stringify(chat));
   await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-chat.png`.nothrow().quiet();
 
+  // With the agent's transcript (a synthetic Claude Code one, in a test
+  // folder the driver makes the transcript root), the chat is its timeline.
+  transcriptBase = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-ios-transcripts-")));
+  const project = join(transcriptBase, "projects", "-tmp-ios-e2e");
+  mkdirSync(project, { recursive: true });
+  previousTranscriptRoot ??= (await driver("GET", "/mobile/transcripts")).root;
+  await driver("POST", "/mobile/transcripts", { root: join(transcriptBase, "projects") });
+  const transcriptSession = `ios-${crypto.randomUUID()}`;
+  const transcript = join(project, `${transcriptSession}.jsonl`);
+  let lastEntry: string | null = null;
+  const entry = (fields: Record<string, unknown>) => {
+    const uuid = crypto.randomUUID();
+    appendFileSync(transcript, JSON.stringify({ ...fields, uuid, parentUuid: lastEntry, sessionId: transcriptSession }) + "\n");
+    lastEntry = uuid;
+  };
+  const said = (block: Record<string, unknown>) =>
+    entry({ type: "assistant", message: { id: "m", role: "assistant", content: [block] } });
+  entry({ type: "user", turnOrigin: "human", message: { role: "user", content: "Rename the helper and run the tests" } });
+  said({ type: "thinking", thinking: "", signature: "s" });
+  said({ type: "tool_use", id: "toolu_e", name: "Edit", input: { file_path: "/src/util.ts", old_string: "a", new_string: "b" } });
+  entry({ type: "user", toolUseResult: { filePath: "/src/util.ts", structuredPatch: [
+    { oldStart: 12, oldLines: 3, newStart: 12, newLines: 3, lines: [" export function", "-  helper()", "+  formatName()", " }"] },
+  ] }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_e", content: "updated" }] } });
+  said({ type: "tool_use", id: "toolu_b", name: "Bash", input: { command: "bun test", description: "Run the tests" } });
+  entry({ type: "user", message: { role: "user", content: [
+    { type: "tool_result", tool_use_id: "toolu_b", content: "\u001b[32m✓\u001b[0m 42 pass\n 0 fail" },
+  ] } });
+  said({ type: "text", text: "Renamed `helper` to `formatName`; **all 42 tests pass**." });
+  await fire("idle", "claude-code", { hook_event_name: "Stop", session_id: transcriptSession, transcript_path: transcript });
+  const timelineKinds = () => (chat?.timeline ?? []).map((row: any) =>
+    row.kind === "tool" ? `tool:${row.name}:${row.status}` : row.kind === "thoughts" ? "thoughts" : `${row.kind}`);
+  check("with its transcript, the chat is the agent's timeline", await until(async () => {
+    await chatState();
+    return JSON.stringify(timelineKinds()) === JSON.stringify(["prompt", "thoughts", "tool:Edit:done", "tool:Bash:done", "text"]);
+  }), JSON.stringify(chat?.timeline));
+  const bashRow = chat.timeline.find((row: any) => row.name === "Bash");
+  await app.send({ command: "agent-expand", id: bashRow.id });
+  await app.send({ command: "agent-expand", id: chat.timeline.find((row: any) => row.name === "Edit").id });
+  check("a tool opens up when tapped", await until(async () =>
+    (await chatState())?.timeline?.find((row: any) => row.id === bashRow.id)?.expanded === true), JSON.stringify(chat?.timeline));
+  await sleep(500);
+  await $`xcrun simctl io ${device} screenshot /tmp/pigeon-ios-timeline.png`.nothrow().quiet();
+  // Back to the hook view for the rest: a new conversation without a
+  // readable transcript drops the timeline.
+  await fire("idle", "claude-code", { hook_event_name: "Stop", session_id: `ios-${crypto.randomUUID()}` });
+  check("without a transcript the chat falls back to the replies", await until(async () =>
+    (await chatState())?.timeline?.length === 0 && chat.exchanges?.at(-1)?.reply?.startsWith("## Done")), JSON.stringify(chat));
+
   let held = fire("permission", "codex", { tool_name: "Bash", tool_input: { command: "make clean", description: "Clean up" } });
   check("a tool approval shows as a card", await until(async () =>
     (await chatState())?.requests?.[0]?.input === "make clean" && chat.composeProblem != null), JSON.stringify(chat));
@@ -657,6 +707,8 @@ try {
   await app.send({ command: "open", mac: macID, tab });
   check("and shows the tab again", await until(async () => /^while-off-49$/m.test((await app.screen()).text ?? "")));
 } finally {
+  if (previousTranscriptRoot) await driver("POST", "/mobile/transcripts", { root: previousTranscriptRoot });
+  if (transcriptBase) rmSync(transcriptBase, { recursive: true, force: true });
   if (macID) await app.send({ command: "forget", mac: macID }).catch(() => {});
   for (const d of (await driver("GET", "/mobile/state")).devices ?? []) {
     if (!knownDevices.has(d.id)) await driver("POST", "/mobile/unpair", { id: d.id });
