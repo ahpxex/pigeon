@@ -44,9 +44,12 @@ const MAX_PENDING = 4;
  *  per room: a room-wide budget is one anybody who knows the room can
  *  spend for everyone. */
 const OPENS_PER_MINUTE = 12;
-/** And all addresses together, far above any real use: bounds what a
- *  crowd of addresses can cost (and the size of the table). */
-const ROOM_OPENS_PER_MINUTE = 120;
+/** Addresses the open rate keeps apart; past this many in a minute the
+ *  rest share one count. (No room-wide limit: a refused connection costs
+ *  as much as an admitted one, and a shared budget is a switch anyone
+ *  who knows the room can use to keep everyone out. MAX_PHONES caps
+ *  what is open at once.) */
+const TRACKED_ADDRESSES = 1024;
 const PROOF_DEADLINE_MS = 10_000;
 
 const encoder = new TextEncoder();
@@ -183,11 +186,9 @@ export class Room extends DurableObject<Env> {
       const recent = times.filter((at) => now - at < 60_000);
       if (recent.length) this.opens.set(key, recent); else this.opens.delete(key);
     }
+    if (!this.opens.has(address) && this.opens.size >= TRACKED_ADDRESSES) address = "others";
     const recent = this.opens.get(address) ?? [];
-    let total = 0;
-    for (const times of this.opens.values()) total += times.length;
-    if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE
-        || total >= ROOM_OPENS_PER_MINUTE) {
+    if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE) {
       socket.close(4429, "too many connections to this Mac");
       return;
     }
