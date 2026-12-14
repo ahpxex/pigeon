@@ -22,7 +22,12 @@ public final class RelayTransport: LinkTransport, @unchecked Sendable {
             throw Relay.Failure("the relay address \(base.absoluteString) isn't one Pigeon uses")
         }
         let started = Date()
-        let socket = try await RelaySocket.open(url, timeout: timeout)
+        let socket: RelaySocket
+        do {
+            socket = try await RelaySocket.open(url, timeout: timeout)
+        } catch {
+            throw Relay.Failure(Relay.describe(error))
+        }
         // The relay answers at once (ready, or a close saying why not), so
         // what's left of the timeout covers it.
         let ready = Task {

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 /// The relay (`relay/` in the repository, a Cloudflare Worker): how a
 /// paired phone reaches its Mac when the two aren't on one network. The
@@ -77,6 +78,24 @@ public enum Relay {
     public struct Failure: Error, Equatable, CustomStringConvertible {
         public let description: String
         public init(_ description: String) { self.description = description }
+    }
+
+    /// Why reaching the relay failed, for people (Network.framework's
+    /// errors read like "-9816: server closed session with no
+    /// notification").
+    public static func describe(_ error: Error) -> String {
+        if let failure = error as? Failure { return failure.description }
+        if let closed = error as? RelaySocket.Closed { return closed.description }
+        guard let error = error as? NWError else { return "\(error)" }
+        switch error {
+        case .dns: return "couldn't look up the relay's address"
+        case .tls: return "couldn't make a secure connection to the relay"
+        case .posix(let code) where code == .ECONNREFUSED: return "the relay refused the connection"
+        case .posix(let code) where code == .ETIMEDOUT: return "the relay didn't answer"
+        case .posix(let code) where code == .ENETUNREACH || code == .ENETDOWN || code == .EHOSTUNREACH:
+            return "no network"
+        default: return "couldn't reach the relay (\(error.localizedDescription))"
+        }
     }
 
     /// What a close from the relay means, for people.

@@ -31,6 +31,17 @@ public final class RelaySeat: @unchecked Sendable {
     private var socket: RelaySocket?
     private var sessions: [UInt32: Session] = [:]
     private var stopped = false
+    private var _traffic = Traffic()
+
+    /// Messages over the seat's connections so far: what the Mac sent the
+    /// relay (each billed by Cloudflare as 1/20 of a request) and what it
+    /// received (phones' records and the relay's notes).
+    public struct Traffic: Equatable, Sendable {
+        public var sent = 0
+        public var received = 0
+    }
+
+    public var traffic: Traffic { locked { _traffic } }
 
     static let keepaliveInterval: TimeInterval = 25
     static let keepaliveTimeout: TimeInterval = 10
@@ -102,7 +113,7 @@ public final class RelaySeat: @unchecked Sendable {
                 // the two evict each other forever.
                 displaced = closed.code == 4409 || closed.code == 4401
             } catch {
-                reason = "\(error)"
+                reason = Relay.describe(error)
             }
             locked { socket = nil }
             endSessions(reason)
@@ -145,7 +156,9 @@ public final class RelaySeat: @unchecked Sendable {
 
     private func serve(_ socket: RelaySocket) async throws {
         while true {
-            switch try await socket.receive() {
+            let message = try await socket.receive()
+            locked { _traffic.received += 1 }
+            switch message {
             case .binary(let message):
                 guard message.count >= 4 else { continue }
                 let id = message.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
@@ -173,6 +186,7 @@ public final class RelaySeat: @unchecked Sendable {
         var framed = Data(capacity: 4 + record.count)
         framed.appendBE(id)
         framed.append(record)
+        locked { _traffic.sent += 1 }
         try await socket.send(.binary(framed))
     }
 
