@@ -267,3 +267,70 @@ if [[ -n "$PIGEON_AGENT_PORT" ]]; then
         _pigeon_ask "$*"
     }
 fi
+
+# ---------------------------------------------------------------------------
+# Codex without its shared background server (setting "Run Codex without
+# its background server", on by default; SurfaceView sets the variable).
+#
+# Codex (0.177, `daemon_auto_start`) runs interactive sessions in one
+# app-server daemon that the first Codex TUI starts and that outlives it.
+# The daemon runs hooks with its own environment: the PIGEON_* variables of
+# whatever tab happened to start it, maybe days ago, in a Pigeon that has
+# since quit. Every Codex session's activity then goes to that tab, or to
+# a dead port — never to the tab Codex runs in. Without the daemon, Codex
+# runs in the tab's own process tree and its hooks report here.
+#
+# Only invocations that would attach to the daemon get --no-daemon: the TUI
+# (with or without a prompt) and resume/fork/agents. Everything else —
+# exec, review, queue (which needs the daemon), --remote, login, … — runs
+# exactly as typed. `command codex` bypasses this; a codex function of the
+# user's own (.zshrc runs after this) replaces it.
+# ---------------------------------------------------------------------------
+if [[ $PIGEON_CODEX_NO_DAEMON == 1 ]]; then
+    # Status 0: this invocation starts an interactive session.
+    _pigeon_codex_attaches() {
+        builtin emulate -L zsh
+        local arg
+        local -i value=0
+        for arg in "$@"; do
+            if (( value )); then
+                value=0
+                continue
+            fi
+            case $arg in
+                # Already decided by the user, or not the local daemon.
+                --no-daemon|--remote|--remote=*) return 1 ;;
+                # Everything after -- is the prompt.
+                --) return 0 ;;
+                # Images take any number of values, then the prompt: the TUI.
+                -i|--image|--image=*) return 0 ;;
+                # Options whose value is the next word.
+                -c|--config|--enable|--disable|--remote-auth-token-env|--env|\
+                -m|--model|--local-provider|-p|--profile|-s|--sandbox|\
+                -C|--cd|--add-dir|-a|--ask-for-approval)
+                    value=1 ;;
+                # Flags, and options with their value attached (-mo3, --model=o3).
+                -*) ;;
+                resume|fork|agents) return 0 ;;
+                exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|\
+                remote-control|app|completion|update|doctor|sandbox|debug|\
+                queue|archive|delete|unarchive|migrate-rollouts|migrate-nfs-db|\
+                exec-server|features|help|apply|cloud)
+                    return 1 ;;
+                # The first other word is the prompt.
+                *) return 0 ;;
+            esac
+        done
+        return 0
+    }
+
+    # `function name` form: an alias of the same name (alias codex='codex
+    # --yolo') must not expand inside the definition.
+    function codex {
+        if _pigeon_codex_attaches "$@"; then
+            command codex --no-daemon "$@"
+        else
+            command codex "$@"
+        fi
+    }
+fi

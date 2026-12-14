@@ -679,6 +679,9 @@ final class DriverServer {
             if let enabled = json["autoGroupByFolder"] as? Bool {
                 settings.autoGroupByFolder = enabled
             }
+            if let enabled = json["codexWithoutDaemon"] as? Bool {
+                settings.codexWithoutDaemon = enabled
+            }
             return LocalHTTP.Response(json: settingsJSON())
 
         default:
@@ -745,6 +748,7 @@ final class DriverServer {
             "accentHex": settings.accentHex as Any,
             "aiTabTitles": settings.aiTabTitles,
             "autoGroupByFolder": settings.autoGroupByFolder,
+            "codexWithoutDaemon": settings.codexWithoutDaemon,
         ]
     }
 

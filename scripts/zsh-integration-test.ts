@@ -12,6 +12,8 @@
 // still see it; Ctrl+C cancels; the y/N confirmation still reads the
 // terminal. And the other way round: every line that is a command —
 // including ones the old heuristic got wrong — runs exactly as before.
+// Also: `codex` gets --no-daemon exactly when it would attach to Codex's
+// shared background server (a stand-in codex records its argv).
 //
 //   bun scripts/zsh-integration-test.ts
 
@@ -24,6 +26,11 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "pigeon-zsh-")));
 const work = join(root, "work");
 mkdirSync(work);
 mkdirSync(join(work, "a-directory-with-a-long-name"));
+// A stand-in codex: records the arguments it was run with.
+const bin = join(root, "bin");
+mkdirSync(bin);
+const codexLog = join(work, "codex.log");
+writeFileSync(join(bin, "codex"), `#!/bin/sh\nprintf 'ARGV:%s\\n' "$*" >> ${codexLog}\n`, { mode: 0o755 });
 
 // --- stand-in AgentServer ---------------------------------------------------
 const asks: string[] = [];
@@ -64,6 +71,9 @@ const server = Bun.serve({
 // --- the shell ----------------------------------------------------------------
 writeFileSync(join(root, ".zshrc"), `
 HISTSIZE=200
+# The usual way to give codex default flags; defined before the
+# integration's codex function, which must not expand it.
+alias codex='codex --yolo'
 PS1='<P> '
 setopt auto_cd
 alias -s pigeontest='print -r -- SUFFIX-ALIAS'
@@ -85,7 +95,7 @@ let screen = "";
 const shell = Bun.spawn(["zsh", "-d", "-i"], {
   cwd: work,
   env: {
-    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+    PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
     HOME: root,
     ZDOTDIR: root,
     TERM: "xterm-256color",
@@ -93,6 +103,7 @@ const shell = Bun.spawn(["zsh", "-d", "-i"], {
     PIGEON_AGENT_PORT: String(server.port),
     PIGEON_AGENT_TOKEN: "test-token",
     PIGEON_SURFACE_ID: "test-surface",
+    PIGEON_CODEX_NO_DAEMON: "1",
   },
   terminal: {
     cols: 160,
@@ -197,6 +208,36 @@ try {
     check("auto_cd directory name changes directory, agent not asked",
       asks.length === n && screen.includes(`cwd:${work}/a-directory-with-a-long-name:`));
     await enter("cd ..");
+  }
+
+  // --- codex runs without its shared background server ---------------------
+  {
+    const runs: [string, string][] = [
+      ["codex", "--no-daemon --yolo"],
+      ["codex fix the failing test", "--no-daemon --yolo fix the failing test"],
+      ["codex resume --last", "--no-daemon --yolo resume --last"],
+      ["codex -m o3 fork", "--no-daemon --yolo -m o3 fork"],
+      ["codex --model=o3 -C /tmp agents", "--no-daemon --yolo --model=o3 -C /tmp agents"],
+      ["codex -c model=o3 exec hi", "--yolo -c model=o3 exec hi"],
+      ["codex e hi", "--yolo e hi"],
+      ["codex queue abc next", "--yolo queue abc next"],
+      ["codex --remote ws://127.0.0.1:1", "--yolo --remote ws://127.0.0.1:1"],
+      ["codex --no-daemon", "--yolo --no-daemon"],
+      ["codex -- resume", "--no-daemon --yolo -- resume"],
+      ["codex -i shot.png explain this", "--no-daemon --yolo -i shot.png explain this"],
+      ["command codex resume", "resume"],
+    ];
+    for (const [line, argv] of runs) {
+      const n = asks.length;
+      const before = existsSync(codexLog) ? readFileSync(codexLog, "utf8") : "";
+      await enter(line);
+      const got = readFileSync(codexLog, "utf8").slice(before.length).trim();
+      check(`codex argv: ${line}`, asks.length === n && got === `ARGV:${argv}`, got);
+    }
+    const before = readFileSync(codexLog, "utf8");
+    await enter("PIGEON_CODEX_NO_DAEMON= zsh -i -c 'codex resume'");
+    const off = readFileSync(codexLog, "utf8").slice(before.length).trim();
+    check("with the setting off, codex runs as typed", off === "ARGV:--yolo resume", off);
   }
 
   // --- continuation lines fall back to command_not_found_handler ----------

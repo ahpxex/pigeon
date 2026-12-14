@@ -41,6 +41,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(autoGroupByFolder, forKey: "autoGroupByFolder") }
     }
 
+    /// Run Codex's interactive sessions in Pigeon tabs without its shared
+    /// background server (the shell integration adds --no-daemon; new tabs
+    /// only — it travels in the shell's environment). The server runs
+    /// hooks with the environment of whichever terminal started it, so
+    /// with it Pigeon never sees which tab Codex works in.
+    @Published var codexWithoutDaemon: Bool {
+        didSet { defaults.set(codexWithoutDaemon, forKey: "codexWithoutDaemon") }
+    }
+
     /// OpenMoji category new tabs draw random icons from; nil = all.
     @Published var iconCategory: String? {
         didSet { defaults.set(iconCategory, forKey: "iconCategory") }
@@ -72,6 +81,7 @@ final class AppSettings: ObservableObject {
         // to false.
         aiTabTitles = defaults.object(forKey: "aiTabTitles") as? Bool ?? true
         autoGroupByFolder = defaults.object(forKey: "autoGroupByFolder") as? Bool ?? true
+        codexWithoutDaemon = defaults.object(forKey: "codexWithoutDaemon") as? Bool ?? true
         iconCategory = defaults.string(forKey: "iconCategory")
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
         accentHex = defaults.string(forKey: "accentHex")

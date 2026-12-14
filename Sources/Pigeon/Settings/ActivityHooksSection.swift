@@ -9,6 +9,7 @@ import SwiftUI
 /// Rows stay single-line: the Agent tab is a fixed-height Settings
 /// pane, and two-line rows pushed the last sources below the fold.
 struct ActivityHooksSection: View {
+    @ObservedObject private var settings = AppSettings.shared
     @State private var installed: [ActivityHooks.Source: Bool] = [:]
     @State private var errorText: String?
 
@@ -17,6 +18,12 @@ struct ActivityHooksSection: View {
             ForEach(ActivityHooks.Source.allCases, id: \.rawValue) { source in
                 row(for: source)
             }
+            Toggle("Run Codex without its background server", isOn: $settings.codexWithoutDaemon)
+                .help("Codex runs sessions in a shared background server that reports "
+                    + "to whichever tab first started it, so Pigeon can't tell which tab "
+                    + "Codex works in. On: codex in Pigeon tabs runs with --no-daemon "
+                    + "(the TUI, resume, fork, agents; exec, queue and the rest run as "
+                    + "typed). Applies to new tabs.")
             if let errorText {
                 Text(errorText)
                     .font(.caption)

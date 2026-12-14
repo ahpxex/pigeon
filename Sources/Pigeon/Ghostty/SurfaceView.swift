@@ -78,11 +78,15 @@ extension Ghostty {
             // command_not_found_handler uses these to route natural
             // language to the built-in agent. The token authenticates the
             // request so no other local process (or browser) can call it.
-            let env = [
+            var env = [
                 ("PIGEON_AGENT_PORT", String(AgentServer.shared.port)),
                 ("PIGEON_AGENT_TOKEN", AgentServer.shared.token),
                 ("PIGEON_SURFACE_ID", agentSurfaceID),
             ]
+            // The shell integration's codex wrapper (--no-daemon) is on.
+            if AppSettings.shared.codexWithoutDaemon {
+                env.append(("PIGEON_CODEX_NO_DAEMON", "1"))
+            }
             let surface = Self.withEnvVars(env) { envPtr, count in
                 config.env_vars = envPtr
                 config.env_var_count = count

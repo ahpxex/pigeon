@@ -19,14 +19,16 @@ enum Ghostty {
     /// includes variables naming *that* app: libghostty takes
     /// GHOSTTY_RESOURCES_DIR over the bundle it runs from (a dev build
     /// started from the installed Pigeon loaded the installed shell
-    /// integration), and the PIGEON_* trio would point this instance's
-    /// shells at the other instance's agent server wherever a surface
-    /// didn't set its own. Every one of these is set per surface by
-    /// libghostty or SurfaceView; none may be inherited.
+    /// integration), and the PIGEON_* variables would point this
+    /// instance's shells at the other instance's agent server wherever a
+    /// surface didn't set its own (and carry the other instance's Codex
+    /// setting). Every one of these is set per surface by libghostty or
+    /// SurfaceView; none may be inherited.
     private static func detachFromLaunchingTerminal() {
         for name in [
             "GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR", "GHOSTTY_SURFACE_ID", "TERMINFO",
             "PIGEON_AGENT_PORT", "PIGEON_AGENT_TOKEN", "PIGEON_SURFACE_ID",
+            "PIGEON_CODEX_NO_DAEMON",
         ] {
             unsetenv(name)
         }
