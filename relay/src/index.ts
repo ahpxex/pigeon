@@ -44,11 +44,11 @@ const MAX_PENDING = 4;
  *  per room: a room-wide budget is one anybody who knows the room can
  *  spend for everyone. */
 const OPENS_PER_MINUTE = 12;
-/** Addresses the open rate keeps apart; past this many in a minute the
- *  rest share one count. (No room-wide limit: a refused connection costs
- *  as much as an admitted one, and a shared budget is a switch anyone
- *  who knows the room can use to keep everyone out. MAX_PHONES caps
- *  what is open at once.) */
+/** Addresses the open rate keeps count of; past this many in a minute a
+ *  new address isn't counted. Sharing one count would be a budget one
+ *  party could spend for the rest, and so would a room-wide limit (which
+ *  saves nothing: a refused connection is billed like an admitted one).
+ *  MAX_PHONES caps what is open at once. */
 const TRACKED_ADDRESSES = 1024;
 const PROOF_DEADLINE_MS = 10_000;
 
@@ -186,13 +186,12 @@ export class Room extends DurableObject<Env> {
       const recent = times.filter((at) => now - at < 60_000);
       if (recent.length) this.opens.set(key, recent); else this.opens.delete(key);
     }
-    if (!this.opens.has(address) && this.opens.size >= TRACKED_ADDRESSES) address = "others";
     const recent = this.opens.get(address) ?? [];
     if (this.sockets("phone").length >= MAX_PHONES || recent.length >= OPENS_PER_MINUTE) {
       socket.close(4429, "too many connections to this Mac");
       return;
     }
-    this.opens.set(address, [...recent, now]);
+    if (this.opens.has(address) || this.opens.size < TRACKED_ADDRESSES) this.opens.set(address, [...recent, now]);
     const used = new Set(this.sockets("phone").map((phone) => (phone.deserializeAttachment() as { session: number }).session));
     let session: number;
     do {
